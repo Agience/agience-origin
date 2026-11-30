@@ -427,7 +427,9 @@ def internal_issue_delegation_token(
         raise HTTPException(status_code=403, detail="the exchange takes only a delegation "
                             "narrowed to the asking persona")
     if _is_narrowed(claims):
-        if not persona_signer or claims.get("aud") != auth.principal_id:
+        narrowed_to = str(claims.get("aud") or "")
+        if not persona_signer or auth.principal_id not in (
+                narrowed_to, config.NARROW_HOSTS.get(narrowed_to)):
             raise HTTPException(status_code=403, detail="a narrowed delegation is exchanged only "
                                 "by the persona it was narrowed to, for itself")
         # The server delegation keeps the narrowing it came from (review 12, H5): its scope and

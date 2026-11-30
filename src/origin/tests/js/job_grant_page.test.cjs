@@ -50,12 +50,27 @@ test("a refused grant shows why and offers only Close", async () => {
   assert.strictEqual(els["#cancelBtn"].textContent, "Close");
 });
 
-test("an approved grant keeps Approve as it was until the window closes", async () => {
-  const { els } = page({ ok: true, data: { grant_id: "g1" } });
+test("an approved grant offers nothing more to press while the window closes", async () => {
+  const { els, sent } = page({ ok: true, data: { grant_id: "g1" } });
   await els["#approveBtn"].handlers.click();
   await new Promise((r) => setImmediate(r));
   assert.strictEqual(els["#msg"].textContent, "Approved.");
-  assert.ok(!els["#approveBtn"].classList.has("hidden"));
+  assert.ok(els["#approveBtn"].classList.has("hidden"), "Approve is not offered again");
+  assert.ok(els["#cancelBtn"].classList.has("hidden"), "Cancel is not offered after the approval");
+  await els["#approveBtn"].handlers.click();
+  await new Promise((r) => setImmediate(r));
+  assert.deepStrictEqual(sent, [["POST", "/auth/me/job-grants"]], "a press after the approval sends nothing");
+});
+
+test("two presses of Approve make one grant", async () => {
+  let release;
+  const { els, sent } = page(new Promise((r) => { release = r; }));
+  els["#approveBtn"].handlers.click();
+  els["#approveBtn"].handlers.click();
+  release({ ok: true, data: { grant_id: "g3" } });
+  await new Promise((r) => setImmediate(r));
+  assert.deepStrictEqual(sent, [["POST", "/auth/me/job-grants"]]);
+  assert.strictEqual(els["#msg"].textContent, "Approved.");
 });
 
 test("an agent window's grant, with no app to return to, says the window may be closed", async () => {

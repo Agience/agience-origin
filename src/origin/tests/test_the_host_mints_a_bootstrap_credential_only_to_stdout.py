@@ -57,6 +57,17 @@ def test_the_lifetime_is_thirty_minutes_at_most(custody_client, monkeypatch, cap
     assert code == 0 and _verify(out.strip()) == af.OPERATOR
 
 
+def test_the_token_lives_as_long_as_its_window(custody_client, monkeypatch, capfd):
+    # A seed batch runs longer than an ordinary system delegation: the token's own expiry is the
+    # window's, so its entries are not refused partway through.
+    from jose import jwt as jose_jwt
+
+    af.operator(monkeypatch)
+    code, out, _ = _run(capfd, "--minutes", "30")
+    claims = jose_jwt.get_unverified_claims(out.strip())
+    assert code == 0 and round(claims["exp"] - claims["iat"]) == 30 * 60
+
+
 def test_no_operator_is_a_non_zero_exit(custody_client, monkeypatch, capfd):
     from origin.services.platform_settings_service import settings as platform_settings
 

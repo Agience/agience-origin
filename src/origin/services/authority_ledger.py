@@ -2476,10 +2476,16 @@ def _decide_persona(rc: Reach, ctx: Context, b: dict) -> Optional[str]:
     Create or Add (`_decide_edge_add`, as for the person), and gives its person the creation grant
     on that member in the same batch, no wider than the person's own reach plus update
     (`_creation_grant`).
+    It also links an existing artifact into such a collection by a new link that conducts nothing
+    (the empty mask), so the link widens no one's reach; `_decide_edge_add` decides it as for the
+    person, who must reach the collection for Create or Add.
     It makes no root, no share, no deny, no edge removal and no change to what an edge conducts,
     and it never opens a key."""
     kind = b["kind"]
     if kind == "edge.add" and b["origin"] and rc.r.edge(b["src"], b["dst"]) is None             and not _seen(rc, b["dst"]):
+        return _decide_edge_add(rc, ctx, b)
+    if (kind == "edge.add" and not b["origin"] and b["propagate"] is not None
+            and _same_mask(b["propagate"], []) and rc.r.edge(b["src"], b["dst"]) is None):
         return _decide_edge_add(rc, ctx, b)
     if kind == "grant":
         new = _grant_from_body(b)
@@ -2488,8 +2494,8 @@ def _decide_persona(rc: Reach, ctx: Context, b: dict) -> Optional[str]:
             if why:
                 return why
     raise EntryRefused(f"a persona's delegation does not make this {kind} change: it makes only "
-                       f"a new member for its person, by its creation edge, and its person's "
-                       f"creation grant on it")
+                       f"a new member for its person, by its creation edge, a link that conducts "
+                       f"nothing, and its person's creation grant on it")
 
 
 def _operator_only():
@@ -3277,7 +3283,8 @@ def issue_bootstrap_credential(db: Session, operator_id: str, minutes: int = 60,
     jti = secrets.token_hex(16)
     expires = datetime.now(timezone.utc) + timedelta(minutes=minutes)
     token = issue_system_delegation_token(operator_id, actor=operator_id, scope=BOOTSTRAP_SCOPE,
-                                          audience="origin", ttl_seconds=minutes * 60, jti=jti)
+                                          audience="origin", ttl_seconds=minutes * 60, jti=jti,
+                                          max_ttl_seconds=MAX_BOOTSTRAP_MINUTES * 60)
     db.add(AuthorityBootstrapWindow(id=jti, opened_by=operator_id, expires_at=expires,
                                     ids=json.dumps(sorted(set(ids))) if ids else None))
     db.commit()

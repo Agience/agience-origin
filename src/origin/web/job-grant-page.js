@@ -104,21 +104,36 @@
     });
   }
 
-  async function approve() {
+  /* Decided: the page offers nothing more to press while it closes (BUG-055: a second press in the
+   * moment before the window closed sent a second grant). */
+  function decided() {
+    $("#approveBtn").classList.add("hidden");
+    $("#cancelBtn").classList.add("hidden");
+  }
+  async function decide() {
     if (revoke) {
       const out = await revokeJobGrant(revoke, true);
-      if (!out) return;
-      if (out.ok) { show("Stopped.", "ok"); done({ type: "agience.job-grant-revoked", grant_id: revoke }); }
+      if (!out) return false;
+      if (out.ok) { decided(); show("Stopped.", "ok"); done({ type: "agience.job-grant-revoked", grant_id: revoke }); }
       else refused(out.detail);
-      return;
+      return true;
     }
     const body = bodyFor();
     // One click in a signed-in Origin session (John, 2026-11-12): no re-sign-in.
     const out = await authed("POST", PATH, body, {});
-    if (!out.ok) { refused(out.detail); return; }
+    if (!out.ok) { refused(out.detail); return true; }
     sessionStorage.removeItem(KEY);
+    decided();
     show("Approved.", "ok");
     done({ type: "agience.job-grant", job: job, grant_id: out.data && out.data.grant_id });
+    return true;
+  }
+  /* One request at a time: a press while one is in flight, or after the page decided, sends nothing. */
+  let busy = false;
+  async function approve() {
+    if (busy) return;
+    busy = true;
+    try { busy = await decide(); } catch (e) { busy = false; throw e; }
   }
 
   if ((!back && !isWindow) || (!revoke && (!job || !reach.length))

@@ -172,6 +172,26 @@ def test_a_claim_by_another_person_refuses_and_spends_nothing(custody_client, pe
     assert c.post(f"{BASE}/claim", json={"token": token}, headers=_hdr()).status_code == 403
 
 
+def test_a_claimed_invite_s_context_says_accepted_to_its_claimant_and_spent_to_others(
+        custody_client, people, mail):
+    """BUG-135: the link of a claimed invite offers no second Accept."""
+    c = custody_client
+    alice, bob, mal = people["alice"], people["bob"], people["mal"]
+    _own(c, alice)
+    af.ok(_invite(c, alice, "bob@team.test"))
+    token = _token_of(mail[0][1])
+    _as(c, bob[0])
+
+    def ctx():
+        return c.post(f"{BASE}/invite-context", json={"token": token}, headers=_hdr()).json()
+
+    assert ctx()["state"] == "active"
+    assert c.post(f"{BASE}/claim", json={"token": token}, headers=_hdr()).status_code == 200
+    assert ctx()["state"] == "accepted"
+    _as(c, mal[0])
+    assert ctx()["state"] == "spent"
+
+
 def test_an_untargeted_invite_is_not_claimable_in_the_session(custody_client, people):
     """An invite made before targets were required (on the bootstrap, or by an older web app)
     names no one, so its token proves nothing about who holds it: the session claims it not."""

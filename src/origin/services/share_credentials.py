@@ -272,7 +272,8 @@ def mint_seed_credential(db: Session, operator_id: str, minutes: int = 10,
     jti = secrets.token_hex(16)
     expires = _now() + timedelta(seconds=ttl)
     token = issue_system_delegation_token(system_id, actor=operator_id, scope=SEED_SCOPE,
-                                          audience=PLATFORM_AUDIENCE, ttl_seconds=ttl, jti=jti)
+                                          audience=PLATFORM_AUDIENCE, ttl_seconds=ttl, jti=jti,
+                                          max_ttl_seconds=MAX_SEED_TTL)
     import json as _json
     db.add(SeedCredential(jti=jti, subject=system_id, issued_by=operator_id, expires_at=expires,
                           plan=_json.dumps(sorted(set(plan))) if plan else None,
@@ -560,7 +561,7 @@ def mint_background_delegation(db: Session, principal_id: str, job: str,
     expires = _now() + timedelta(seconds=ttl)
     token = issue_system_delegation_token(
         principal_id, actor=grant.created_by or "job", scope=SHARE_RELEASE_SCOPE,
-        audience=PLATFORM_AUDIENCE, ttl_seconds=ttl, jti=jti)
+        audience=PLATFORM_AUDIENCE, ttl_seconds=ttl, jti=jti, max_ttl_seconds=MAX_BACKGROUND_TTL)
     db.add(KeyCustodyDelegation(jti=jti, subject=principal_id, issued_by=grant.created_by or "",
                                 job_grant_id=grant.grant_id, job=job,
                                 collections=grant.collections, expires_at=expires))

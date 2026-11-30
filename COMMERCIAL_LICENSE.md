@@ -47,7 +47,7 @@ educational institutions, research labs, and companies of any size. As long as y
 1. Share your source code for modifications and network-accessible deployments under the AGPL, and
 2. Do not white-label the product (keep Agience identity visible or use "Powered by Agience")
 
-## What is not white-labeling
+## What is not white-labelling
 
 - Running Agience on your own domain
 - Presenting the product as Agience or "Powered by Agience"
@@ -56,7 +56,7 @@ educational institutions, research labs, and companies of any size. As long as y
 - Operating MCP servers, sidecars, or supporting infrastructure
 
 If users experience the product as your branded product instead of Agience, treat that as
-white-labeling.
+white-labelling.
 
 ## Commercial agreement shapes
 

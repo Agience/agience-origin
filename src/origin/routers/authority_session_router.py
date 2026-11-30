@@ -615,11 +615,21 @@ def record_invite(invite_id: str, request: Request, body: dict = Body(...),
 def invite_context(request: Request, body: dict = Body(...), db: Session = Depends(get_db)):
     """What an invite is, for the person opening its link: shown only in a session, and carrying
     nothing that claims it."""
+    from origin.models.authority_ledger import AuthorityGrant
     person = _person(request, db)
     inv = _invite_by_token(db, body.get("token"))
     v = _grant_view(inv)
+    state = v["state"]
+    if state == "active":
+        # A claimed invite stays active in the ledger; the page is told it is spent, and its
+        # claimant that they accepted it, so neither is offered Accept again (BUG-135).
+        claims = db.query(AuthorityGrant).filter(AuthorityGrant.claimed_from == inv.grant_id)
+        if claims.filter(AuthorityGrant.grantee_id == str(person)).count():
+            state = "accepted"
+        elif not _pending(inv, claims.count()):
+            state = "spent"
     return {"invite_id": v["grant_id"], "resource_id": v["resource_id"],
-            "actions": v["actions"], "expires_at": v["expires_at"], "state": v["state"],
+            "actions": v["actions"], "expires_at": v["expires_at"], "state": state,
             "for_you": _for(db, person, inv), "address_verified": _verified(db, person)}
 
 

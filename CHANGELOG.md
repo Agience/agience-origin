@@ -5,6 +5,11 @@ All notable changes to `agience-origin` are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-11-29
+
+### Fixed
+- An invite page shows a claimed invite as accepted to the person who claimed it, and as spent to everyone else, so neither is offered Accept again.
+
 ## [0.3.1] - 2026-11-18
 
 ### Added
@@ -123,26 +128,26 @@ All notable changes to `agience-origin` are recorded here. The format follows
 - A sign-in for an app this sign-in service doesn't list says so: the account page names the app it wasn't sent back to, instead of showing the account with no reason. A listed app that is handed nothing still lands on the account page as before. The sign-up form's password field is labelled "New password", so it is no longer a second "Password" beside the sign-in one.
 
 ### Changed
-- The home node holds test custody while it is the test gate (John, 2026-11-11): with `AGIENCE_PLANE=home`, an issuer under `home.agience.ai`, no peers (`EMBER_PEERS`) and its own keys folder (`custody_plane.home_test_refusal`), so runs, timers and their approvals can be accepted there before promote. Production never trusts the home issuer. Every other plane but production is still refused, and production's own rule is unchanged.
+- The home node holds test custody while it is the test gate: with `AGIENCE_PLANE=home`, an issuer under `home.agience.ai`, no peers (`EMBER_PEERS`) and its own keys folder (`custody_plane.home_test_refusal`), so runs, timers and their approvals can be accepted there before promote. Production never trusts the home issuer. Every other plane but production is still refused, and production's own rule is unchanged.
 
 ## [0.2.19] - 2026-11-11
 
 ### Fixed
 - A step-up's sign-in asks only for the password or passkey (BUG-055): it names the person as OIDC `login_hint`, and Origin's sign-in page fills in the account and puts the cursor in the password. The hint fills in the account and proves nothing; whoever signs in is still checked against the step-up's person.
-- A job's key release covers an artifact held in one its grant lists (John, 2026-11-11, BUG-052): `bind_to_job_reach` walks the read chain, as Mantle does, and still opens only the key that artifact is keyed under.
+- A job's key release covers an artifact held in one its grant lists (BUG-052): `bind_to_job_reach` walks the read chain, as Mantle does, and still opens only the key that artifact is keyed under.
 - A refused job grant shows why and offers only Close (BUG-060): Approve stayed on the page, so each click took another sign-in and met the same refusal.
 
 ## [0.2.18] - 2026-11-10
 
 ### Changed
-- Approving a timer or a run, or stopping its grant, asks once (John, 2026-11-10, BUG-055: "Don't duplicate or re-ask"). Origin's job-grant page is the confirmation: its Approve goes straight into the step-up (the passkey prompt with no second confirm, or the sign-in with no start page asking again), and the approval finishes and the window closes on return, with no "Approve again". A stop starts its step-up as the page opens, the app having asked for exactly that. A change to how one signs in keeps its start page.
+- Approving a timer or a run, or stopping its grant, asks once (BUG-055). Origin's job-grant page is the confirmation: its Approve goes straight into the step-up (the passkey prompt with no second confirm, or the sign-in with no start page asking again), and the approval finishes and the window closes on return, with no "Approve again". A stop starts its step-up as the page opens, the app having asked for exactly that. A change to how one signs in keeps its start page.
 
 ### Fixed
 
 ## [0.2.17] - 2026-11-10
 
 ### Added
-- A workflow's "Run now" runs on a one-shot job grant (John, 2026-11-10). Job `lumen.run.<workflow>.<nonce>`, made at Origin's `/job-grant` page in the person's Origin session with a step-up, over the person's own key and no collection, naming its `reach` (the workflow, its steps' operators and the items they link). It ends within `RUN_GRANT_MAX_MINUTES` (15; the page asks for 10), and only one delegation is ever minted under it, narrowed to Crystal and carrying the reach; a second, or one for Lumen, is refused. It releases a key share only for an artifact its reach lists, as a timer's does, and never a background delegation. The page and its step-up name it as one run.
+- A workflow's "Run now" runs on a one-shot job grant. Job `lumen.run.<workflow>.<nonce>`, made at Origin's `/job-grant` page in the person's Origin session with a step-up, over the person's own key and no collection, naming its `reach` (the workflow, its steps' operators and the items they link). It ends within `RUN_GRANT_MAX_MINUTES` (15; the page asks for 10), and only one delegation is ever minted under it, narrowed to Crystal and carrying the reach; a second, or one for Lumen, is refused. It releases a key share only for an artifact its reach lists, as a timer's does, and never a background delegation. The page and its step-up name it as one run.
 
 ## [0.2.16] - 2026-11-10
 
@@ -152,17 +157,17 @@ All notable changes to `agience-origin` are recorded here. The format follows
 ## [0.2.15] - 2026-11-10
 
 ### Changed
-- A timer's firing opens its owner's content key for the artifacts its job grant lists, by id, and for nothing else (John, 2026-11-10). At a key share release, and there alone, Origin takes a persona's server delegation carrying a live timer grant (`job_grant`, `job_reach` equal to the grant's reach) as the person's acting credential for an artifact the grant lists, and only for the key that artifact is keyed under (its creation collection's, or the person's or its root's master key); a release naming no artifact, or another one, or another key, is refused, as is any such delegation once its grant is revoked or over. It still stores no share, writes nothing to the ledger and mints no background delegation.
+- A timer's firing opens its owner's content key for the artifacts its job grant lists, by id, and for nothing else. At a key share release, and there alone, Origin takes a persona's server delegation carrying a live timer grant (`job_grant`, `job_reach` equal to the grant's reach) as the person's acting credential for an artifact the grant lists, and only for the key that artifact is keyed under (its creation collection's, or the person's or its root's master key); a release naming no artifact, or another one, or another key, is refused, as is any such delegation once its grant is revoked or over. It still stores no share, writes nothing to the ledger and mints no background delegation.
 
 ## [0.2.14] - 2026-11-10
 
 ### Added
-- A timer runs on a job grant the person approves at Origin (BUG-024, BUG-035; John, 2026-11-10). A job grant may name a `reach`, the ids its delegations touch; a timer's (`lumen.timer.<timer id>`) must, over the person's own key and no collection, and no other grant may. Origin's `/job-grant` page shows the grant and makes it in the person's Origin session behind a step-up bound to its body, then posts its id back to the app's origin only. `POST /internal/job-delegation` mints, for Lumen on its own key, a five-minute delegation narrowed to Lumen or Crystal under the live timer grant it names (never another for the same timer), carrying `job_reach`; the server delegation and every hop exchanged from it keep it. A timer's grant releases no key share.
+- A timer runs on a job grant the person approves at Origin (BUG-024, BUG-035). A job grant may name a `reach`, the ids its delegations touch; a timer's (`lumen.timer.<timer id>`) must, over the person's own key and no collection, and no other grant may. Origin's `/job-grant` page shows the grant and makes it in the person's Origin session behind a step-up bound to its body, then posts its id back to the app's origin only. `POST /internal/job-delegation` mints, for Lumen on its own key, a five-minute delegation narrowed to Lumen or Crystal under the live timer grant it names (never another for the same timer), carrying `job_reach`; the server delegation and every hop exchanged from it keep it. A timer's grant releases no key share.
 
 ## [0.2.13] - 2026-11-10
 
 ### Changed
-- Every persona Chorus hosts is a narrow audience the app may call directly (FR-006, John 2026-11-10): aria, astra, ophan and seraph join iris, lumen, sage and crystal in the defaults (`PERSONA_AUDIENCES`), each with its own `persona:<name>` scope only, and Crystal may hop to each (`NARROW_HOPS`). They were refused with 400 "audience is not a narrow audience".
+- Every persona Chorus hosts is a narrow audience the app may call directly (FR-006): aria, astra, ophan and seraph join iris, lumen, sage and crystal in the defaults (`PERSONA_AUDIENCES`), each with its own `persona:<name>` scope only, and Crystal may hop to each (`NARROW_HOPS`). They were refused with 400 "audience is not a narrow audience".
 
 ## [0.2.12] - 2026-11-09
 
@@ -200,7 +205,7 @@ All notable changes to `agience-origin` are recorded here. The format follows
 - PKCE with S256 is required on every authorization-code flow: a missing `code_challenge`, `plain`, or a challenge that is not a 43-character base64url digest is refused (400).
 - An authorization code is single-use from the first exchange attempt: a wrong client, redirect URI or verifier spends it. It lives 60 seconds and is redeemed only with the exact redirect URI it was issued for.
 - A first-party code delivered anywhere but the web app (`APP_URI`), Origin's own pages, or a facet in `NARROW_FACETS` is answered with no token.
-- One account per address, however the address is written. Every address Origin stores or looks up goes through one canonical form (`services.email_address`): stripped, lower-cased, the domain without a trailing dot and in its IDNA ASCII form (punycode), exactly one `@`. `john@ikailo.com.` and `anna@bücher.de` find the accounts at `john@ikailo.com` and `anna@xn--bcher-kva.de`. Registration (`/auth/password/register`, `/auth/authorize/register`), the setup wizard, the bootstrap claim and the manifest operator refuse an address that is not already canonical apart from case and surrounding space, and rewrite none; sign-in codes, password reset, the verification resend, passkey sign-in, invites, and an address a provider asserts are canonicalised, not refused. Plus-addressing and dots in the local part stay distinct. `python -m origin.admin person noncanonical` lists, read-only, every stored address that is not canonical, with the canonical form and who holds it; the operator deactivates such a row by its id (`person deactivate <id> --reason ...`), since its address now finds the canonical account. No stored address is changed.
+- One account per address, however the address is written. Every address Origin stores or looks up goes through one canonical form (`services.email_address`): stripped, lower-cased, the domain without a trailing dot and in its IDNA ASCII form (punycode), exactly one `@`. `Person@Example.COM.` and `anna@bücher.example` find the accounts at `person@example.com` and `anna@xn--bcher-kva.example`. Registration (`/auth/password/register`, `/auth/authorize/register`), the setup wizard, the bootstrap claim and the manifest operator refuse an address that is not already canonical apart from case and surrounding space, and rewrite none; sign-in codes, password reset, the verification resend, passkey sign-in, invites, and an address a provider asserts are canonicalised, not refused. Plus-addressing and dots in the local part stay distinct. `python -m origin.admin person noncanonical` lists, read-only, every stored address that is not canonical, with the canonical form and who holds it; the operator deactivates such a row by its id (`person deactivate <id> --reason ...`), since its address now finds the canonical account. No stored address is changed.
 
 ### Removed
 - The retired `lumen.agience.ai` site is gone from the suite: the sign-in and return-list tests use a neutral listed SP (`sp.agience.ai`), and the `/auth/userinfo` case for a narrowed delegation is stated for the staging gate, the one `forward_auth` that still asks it. `NARROWED_ROUTES` keeps `GET /auth/userinfo` for that gate.
@@ -296,7 +301,7 @@ All notable changes to `agience-origin` are recorded here. The format follows
 - A person lookup's subject token is a person's own access token for Origin: no `token_type`, `aud` Origin's issuer.
 
 ### Changed (review 21)
-- `POST /internal/authority/use-verdict` (Mantle's token, bound to the body): Origin's signed verdict that a persona may use a credential's sealed secret for a card, decided by its own walk on the persona's own delegation (`services.use_verdict`). It binds the persona, the subject, the delegation's `jti`, the credential, the card and the three grants (the subject's Invoke on card and credential, the persona's Read on the credential). `Reach.reach_grant` names the grant a walk reaches by.
+- `POST /internal/authority/use-verdict` (Mantle's token, bound to the body): Origin's signed verdict that a persona may use a credential's sealed secret for an artifact, decided by its own walk on the persona's own delegation (`services.use_verdict`). It binds the persona, the subject, the delegation's `jti`, the credential, the artifact and the three grants (the subject's Invoke on artifact and credential, the persona's Read on the credential). `Reach.reach_grant` names the grant a walk reaches by.
 - System delegations carry a `jti`, recorded with the signer that asked.
 - `/internal/describe-delegation` takes Crystal's own token only. `/internal/delegation-token`'s platform-server fallback takes the chorus host only.
 - Crystal's own service token is verified (`PLATFORM_ISSUERS`), as a service token only; it reads no person.
@@ -322,7 +327,7 @@ All notable changes to `agience-origin` are recorded here. The format follows
 - The session preview also describes the resource itself (`resource_detail`: creator, creation date, member and grantee counts).
 
 ### Changed (review 16)
-- Writing without reading is an Add grant (John, 2026-11-03). Drop keys are not part of the authority model. The `drop_key` entry is refused (400), and its table (migration 0023), console replacement, read route, operator alerts and replica fields are removed. An old `drop_key` entry in the chain still verifies and applies nothing.
+- Writing without reading is an Add grant. Drop keys are not part of the authority model. The `drop_key` entry is refused (400), and its table (migration 0023), console replacement, read route, operator alerts and replica fields are removed. An old `drop_key` entry in the chain still verifies and applies nothing.
 - A deny anywhere up a node's creation chain holds at release, whatever the edges below it conduct.
 - A background delegation makes no change of its own: no narrowing, no demotion or removal of a creation edge, and no grant retired. It restates what is held, or re-submits a withdrawal of a secondary edge within its job grant's collections.
 - `retire_root` removes the id's live key shares (its own and `ck:<id>`), and a node deleted at Origin is not registered as a root.
@@ -474,11 +479,11 @@ All notable changes to `agience-origin` are recorded here. The format follows
 - No operator alert is raised for a creator's own creation grant in its creating batch; every other grant carrying Admin still raises one.
 - Platform admin, and whether one has been appointed, counts only live grants to a person.
 - A bootstrap credential marks for re-key only the shares its window lists.
-- Every id Mantle derives from a person (card, own card, Inbox, observations container, local collection by id or email, the platform's well-known identity keys, per-person seeded slugs) is registered or created only by that person.
+- Every id Mantle derives from a person (person artifact, own artifact, Inbox, observations container, local collection by id or email, the platform's well-known identity keys, per-person seeded slugs) is registered or created only by that person.
 - Any write to a key share Origin holds, whatever key check it claims, is taken only while the share is marked replaceable, and only from the key's principal or Admin on what it keys; restating the very share changes nothing.
 - A seed credential marks for re-key only the shares the operator listed when minting it (`rekey_shares`).
 - A deny is changed only by Admin on its resource, its issuer included. A withdrawal restores the row as the entry before it left it, and Origin appends that state. An invite is closed by Share or Admin on its resource; an issuer no longer narrows a grant on being its issuer.
-- An id derived from a person's id (their card, own card, Inbox, observations container) is registered or created only by that person.
+- An id derived from a person's id (their person artifact, own artifact, Inbox, observations container) is registered or created only by that person.
 - An expired grant, an invite or a non-person grantee appoints no platform admin.
 - Every platform setting but `branding.title`, `branding.email_logo_url` and `email.from_name` is changed only through the operator console with a passkey step-up, including any key added later; `PATCH /system/settings` refuses the rest on the operator's ordinary token.
 - Linking or unlinking a sign-in identity (`/auth/me/link-provider`), and registering or deleting a passkey, need a fresh step-up by a method the person already has, bound to that request.
@@ -554,7 +559,7 @@ All notable changes to `agience-origin` are recorded here. The format follows
 ## [0.2.4] - 2026-10-11
 
 ### Added
-- Sign-in code, password reset and email verification mails state when and from what they were requested, for example "Requested on 11 Oct 2026 at 15:48 UTC from Chrome on Windows." Browser and system names come only from a set list; nothing a caller sends is copied into the mail.
+- Sign-in code, password reset and email verification mails state when and from what they were requested, for example "Requested on 11 Oct 2026 at hh:mm UTC from Chrome on Windows." Browser and system names come only from a set list; nothing a caller sends is copied into the mail.
 - The password reset link carries the account's address (`&email=`), and the reset page shows it in a read-only `username` field beside the new password, so a password manager saves the new password under that account.
 
 ### Changed

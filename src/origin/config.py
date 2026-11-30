@@ -303,6 +303,10 @@ def _narrow_hops_from_env() -> dict:
 #: The cross-persona hops Origin makes (`/internal/narrow-hop`), and only these. A parent
 #: artifact's exchange for its child goes along the grant the parent holds instead (FR-007).
 NARROW_HOPS: dict = _narrow_hops_from_env()
+#: A narrow audience that is no server of its own, and the persona server that hosts it: that
+#: persona alone exchanges a delegation narrowed to it, for its own server delegation with the
+#: same scope (B-892: Crystal writes the person's desktop relay artifact, `relay:host`).
+NARROW_HOSTS: dict = {"relay": "crystal"}
 
 
 def _narrow_facets_from_env() -> list:

@@ -107,3 +107,40 @@ def test_verify_needs_a_token_bound_to_its_body(custody_client):
     _world(c)
     tok = _shares._token("POST", "-", htu=VERIFY, body_sha256="0" * 64)
     assert _verify(c, {"digest": "a" * 64, "grants": 0, "edges": 0}, token=tok).status_code == 401
+
+
+REACH_MANY = "/internal/authority/reach-many"
+
+
+def _reach_many(c, credential, body, token=None):
+    from origin.services.authority_ledger import canonical
+
+    digest = hashlib.sha256(canonical(body).encode()).hexdigest()
+    tok = token or _shares._token("POST", "-", htu=REACH_MANY, body_sha256=digest)
+    headers = {"Authorization": f"Bearer {tok}"}
+    if credential:
+        headers["X-Acting-Credential"] = credential
+    return c.post(REACH_MANY, json=body, headers=headers)
+
+
+def test_reach_many_answers_a_page_by_the_same_walk(custody_client):
+    c = custody_client
+    _alice, bob = _world(c)
+    body = {"resource_ids": ["K", "m-1", "nowhere"], "action": "read"}
+    assert _reach_many(c, bob[1], body).json() == {
+        "allowed": {"K": True, "m-1": True, "nowhere": False}}
+    body = {"resource_ids": ["K", "m-1"], "action": "update"}
+    assert _reach_many(c, bob[1], body).json() == {"allowed": {"K": False, "m-1": False}}
+
+
+def test_reach_many_is_bound_to_its_body_and_the_caller_s_credential(custody_client):
+    c = custody_client
+    _alice, bob = _world(c)
+    body = {"resource_ids": ["K"], "action": "read"}
+    assert _reach_many(c, None, body).status_code == 401
+    other = _shares._token("POST", "-", htu=REACH_MANY, body_sha256="0" * 64)
+    assert _reach_many(c, bob[1], body, token=other).status_code == 401
+    assert _reach_many(c, bob[1], {"resource_ids": ["K"], "action": "fly"}).status_code == 400
+    assert _reach_many(c, bob[1], {"resource_ids": [], "action": "read"}).status_code == 400
+    assert _reach_many(c, bob[1], {"resource_ids": ["x"] * 501, "action": "read"}).status_code \
+        == 400

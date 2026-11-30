@@ -323,6 +323,7 @@ def issue_system_delegation_token(
     audience: str,
     ttl_seconds: int = 300,
     jti: Optional[str] = None,
+    max_ttl_seconds: int = 0,
 ) -> str:
     """Mint a delegation for the platform's system principal (not an arbitrary user).
 
@@ -335,8 +336,10 @@ def issue_system_delegation_token(
     """
     from origin.service_identity import get_host_id
 
-    # Never longer than `SYSTEM_DELEGATION_MAX_TTL`, whatever was asked (review 15).
-    ttl_seconds = max(1, min(int(ttl_seconds or 0), SYSTEM_DELEGATION_MAX_TTL))
+    # Never longer than `SYSTEM_DELEGATION_MAX_TTL`, whatever was asked (review 15). A credential
+    # with its own recorded window (bootstrap, seed) states its own longest life instead.
+    cap = int(max_ttl_seconds) or SYSTEM_DELEGATION_MAX_TTL
+    ttl_seconds = max(1, min(int(ttl_seconds or 0), cap))
     now = datetime.now(timezone.utc)
     payload = {
         "iss": config.AUTHORITY_ISSUER,

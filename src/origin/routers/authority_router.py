@@ -307,16 +307,52 @@ def reach_for_action(request: Request, resource_id: str = "", action: str = "",
         raise HTTPException(status_code=400, detail="a resource id and one CRUDEASIO action")
     bound_call(request, db, path=f"{_PREFIX}/reach",
                claims_must={"resource_id": resource_id, "action": action})
-    subject = _persona_reach_subject(request, db, action)
-    if subject is None:
-        acting = acting_credential(request, db, f"reach {action} on {resource_id}")
-        if acting.kind == "narrowed" and not (set(_NARROWED_VERDICTS.get(action, ())) & set(
-                acting.scopes)):
-            raise HTTPException(status_code=403, detail=f"a narrowed delegation asks no {action} "
-                                "verdict outside its scopes")
-        subject = acting.subject
+    subject = _reach_subject(request, db, action, f"reach {action} on {resource_id}")
     rc = authority_ledger.reach(db)
     return {"allowed": bool(rc.reaches(subject, resource_id, action))}
+
+
+#: The most resources one `reach-many` question names: a page of members and one past it.
+MAX_REACH_MANY = 500
+
+
+@authority_router.post("/reach-many")
+def reach_for_action_many(request: Request, body: dict = Body(...), db: Session = Depends(get_db),
+                          auth: AuthContext = Depends(_require_mantle)):
+    """`/reach` for many resources and one action in one question: Mantle asks it for a page of
+    members before it authorizes them one by one, so a page costs one round trip, not one per
+    member. The same credential rules as `/reach`; the body is bound by its digest."""
+    import hashlib
+
+    from origin.services.authority_reach import ACTIONS
+
+    ids = body.get("resource_ids") if isinstance(body, dict) else None
+    action = body.get("action") if isinstance(body, dict) else None
+    if (action not in ACTIONS or not isinstance(ids, list) or not ids
+            or len(ids) > MAX_REACH_MANY
+            or not all(isinstance(i, str) and 0 < len(i) <= 128 for i in ids)):
+        raise HTTPException(status_code=400, detail=f"body.resource_ids is a list of at most "
+                            f"{MAX_REACH_MANY} resource ids and body.action one CRUDEASIO action")
+    bound_call(request, db, path=f"{_PREFIX}/reach-many",
+               claims_must={"body_sha256": hashlib.sha256(
+                   authority_ledger.canonical(body).encode("utf-8")).hexdigest()})
+    subject = _reach_subject(request, db, action, f"reach {action} on {len(ids)} resources")
+    rc = authority_ledger.reach(db)
+    return {"allowed": {i: bool(rc.reaches(subject, i, action)) for i in ids}}
+
+
+def _reach_subject(request: Request, db: Session, action: str, why: str):
+    """The subject a reach verdict is for: a persona's own delegation, or the acting credential's
+    subject. 403 for an action the credential asks no verdict on."""
+    subject = _persona_reach_subject(request, db, action)
+    if subject is not None:
+        return subject
+    acting = acting_credential(request, db, why)
+    if acting.kind == "narrowed" and not (set(_NARROWED_VERDICTS.get(action, ())) & set(
+            acting.scopes)):
+        raise HTTPException(status_code=403, detail=f"a narrowed delegation asks no {action} "
+                            "verdict outside its scopes")
+    return acting.subject
 
 
 #: The most principals one `principal-kinds` question names.

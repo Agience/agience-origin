@@ -202,3 +202,36 @@ def test_a_persona_makes_nothing_else(notes, unsealed_world, entry):
     persona = r25p._narrowed(bob[0])
     r = af.submit(c, persona, entry, batch="q", via_session=False)
     assert r.status_code == 403, r.text
+
+
+@pytest.fixture()
+def bobs_doc(notes):
+    c, alice, bob = notes
+    af.ok(af.submit(c, bob[1], af.root("doc-b"), batch="d"))
+    af.ok(af.submit(c, bob[1], af.grant("g-db", bob[0], "doc-b", ALL), batch="d"))
+    return c, alice, bob
+
+
+def test_a_persona_links_an_existing_artifact_by_a_link_that_conducts_nothing(bobs_doc,
+                                                                             unsealed_world):
+    """A drop on a persona's delegation links an artifact its person already has into a
+    collection its person may add in. The link conducts nothing, so it widens no one's reach."""
+    c, _alice, bob = bobs_doc
+    persona = r25p._narrowed(bob[0])
+    r = af.submit(c, persona, af.edge("notes-b", "doc-b", origin=False, propagate=[]),
+                  batch="l", via_session=False)
+    assert r.status_code == 200, r.text
+
+
+@pytest.mark.parametrize("src, propagate", [
+    ("notes-b", None),          # a link that conducts everything
+    ("notes-b", ["read"]),      # a link that conducts read
+    ("shelf-a", []),            # where its person only reads
+])
+def test_a_persona_makes_no_link_that_conducts_or_lands_where_its_person_only_reads(
+        bobs_doc, unsealed_world, src, propagate):
+    c, _alice, bob = bobs_doc
+    persona = r25p._narrowed(bob[0])
+    r = af.submit(c, persona, af.edge(src, "doc-b", origin=False, propagate=propagate),
+                  batch="l", via_session=False)
+    assert r.status_code == 403, r.text
