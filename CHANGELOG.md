@@ -5,6 +5,11 @@ All notable changes to `agience-origin` are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-02
+
+### Added
+- When Origin's event loop is held for a while, every thread's stack goes to the service log, so a stall names its cause.
+
 ## [0.3.2] - 2026-11-29
 
 ### Fixed

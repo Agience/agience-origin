@@ -44,6 +44,7 @@ from origin.routers.oracle_router import oracle_router
 from origin.routers.key_share_router import delegation_router, key_share_router
 from origin.routers.authority_router import authority_router
 from origin.services import account_notify
+from origin.services import loop_watch
 from origin.services import manifest as manifest_loader
 from origin.services.dependencies import KdfAdmissionRefused, kdf_admission_refused_handler
 from origin.services.oidc_providers import reload_oauth_providers
@@ -420,11 +421,14 @@ async def lifespan(app: FastAPI):
     sweep = None
     if os.getenv("ORIGIN_SKIP_DB_SETTINGS") != "1":
         sweep = asyncio.create_task(_expire_unverified_hourly())
+    # A held event loop stops every request at once and logs nothing; this writes its stacks.
+    loop_watch_task = asyncio.create_task(loop_watch.watch())
 
     logger.info("Origin: ready (kid=%s, providers=%d)", get_key_id(), len(_registered_providers()))
     try:
         yield
     finally:
+        loop_watch_task.cancel()
         if sweep is not None:
             sweep.cancel()
 
