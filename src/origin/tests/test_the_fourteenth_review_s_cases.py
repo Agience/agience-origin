@@ -131,10 +131,10 @@ def test_on_https_a_tossed_unprefixed_cookie_neither_fixes_nor_locks_a_session(c
     r = c.get("/auth/me/authority/grants", params={"resource_id": "nothing"},
               headers={**https, "Cookie": f"origin_session={mal_raw}"})
     assert r.status_code == 401, r.text                      # no fixation: Mal's is not read
-    r = c.post("/auth/me/authority/grants/g-anything/revoke",
-               headers={**https,
-                        "Cookie": f"__Host-origin_session={bob_raw}; origin_session=tossed"})
-    assert r.status_code == 404, r.text                      # no lock-out: Bob's session runs
+    r = c.get("/auth/me/authority/grants", params={"resource_id": "nothing"},
+              headers={**https,
+                       "Cookie": f"__Host-origin_session={bob_raw}; origin_session=tossed"})
+    assert r.status_code == 403, r.text                      # no lock-out: Bob's session runs
 
 
 def test_raw_alone_refuses_two_values_of_the_session_cookie(https):

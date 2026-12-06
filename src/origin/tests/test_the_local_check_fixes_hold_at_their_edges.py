@@ -22,7 +22,8 @@ from origin.tests import authority_fixtures as af
 from origin.tests import operator_console_fixtures as oc
 from origin.tests import test_the_thirteenth_review_s_session_cases as _thirteenth
 from origin.tests.test_the_ninth_review_s_job_grant_cases import PATH as JOB_PATH, _days
-from origin.tests.test_the_thirteenth_review_s_session_cases import BASE, _as, _hdr, _own, _seen
+from origin.tests.test_the_thirteenth_review_s_session_cases import (
+    BASE, _as, _hdr, _own, _through_mantle)
 
 custody_client = _thirteenth.custody_client
 people = _thirteenth.people
@@ -182,9 +183,7 @@ def test_only_a_grantee_of_the_item_itself_is_named(custody_client, people):
     af.ok(af.submit(c, alice[1], af.grant("g-K-own", alice[0], "K", _thirteenth.ALL),
                     batch="own", via_session=False))
     _as(c, alice[0])
-    made = c.post(f"{BASE}/grants", json={"resource_id": "P", "grantee_id": bob[0],
-                                          "actions": ["read"], "preview": _seen(c, "P")},
-                  headers=_hdr())
+    made = _through_mantle(c, alice, af.grant("g-P-bob", bob[0], "P", ["read"]), "P")
     assert made.status_code == 200, made.text
     shown = c.post(f"{BASE}/preview", json={"resource_id": "K"}, headers=_hdr()).json()
     on_parent = [g for g in shown["grantees"] if g["resource_id"] == "P"]
@@ -221,9 +220,7 @@ def test_a_grant_to_a_person_origin_does_not_know_is_refused(custody_client, peo
     alice = people["alice"]
     _own(c, alice)
     _as(c, alice[0])
-    r = c.post(f"{BASE}/grants", json={"resource_id": "W", "grantee_id": str(uuid.uuid4()),
-                                       "actions": ["read"], "preview": _seen(c, "W")},
-               headers=_hdr())
+    r = _through_mantle(c, alice, af.grant("g-W-nobody", str(uuid.uuid4()), "W", ["read"]), "W")
     assert r.status_code in (400, 403, 404), r.text
 
 

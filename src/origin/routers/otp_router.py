@@ -16,7 +16,7 @@ from origin.services import refresh_tokens as _refresh_tokens
 from origin import config
 from origin.db import persons as db_persons
 from origin.db.session import get_db
-from origin.services import email_service, otp_service
+from origin.services import email_service, otp_service, person_service
 from origin.services.auth_service import create_jwt_token, person_token_claims
 from origin.services.dependencies import kdf_admission
 from origin.services.guess_budget import Identifier
@@ -87,10 +87,8 @@ async def verify_otp(
     if person is None:
         raise HTTPException(status_code=401, detail="User not found")
 
-    # An OTP delivered to this address proves ownership — mark the email verified
-    # so an account whose address is unverified is not left blocked.
-    if not person.email_verified:
-        person.email_verified = True
+    # The code proves the mailbox: the address is confirmed, and a password nobody proved is dropped.
+    person_service.confirm_address_by_code(person)
 
     user_data = person_token_claims(
         person, client_id=getattr(config, "PLATFORM_CLIENT_ID", "platform"),

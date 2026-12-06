@@ -81,6 +81,18 @@ def _seen(c, cid):
     return r.json().get("preview") if r.status_code == 200 else None
 
 
+def _through_mantle(c, person, entry, cid=None):
+    """A grant as the sharing dialog makes it at Mantle: the person's proof from their session
+    (on the preview of `cid` when given), then the entry sent on their token as Mantle sends it.
+    The first refusal is the answer."""
+    body = {"entry": entry, **({"preview": _seen(c, cid)} if cid else {})}
+    proof = c.post(f"{BASE}/grant-proof", json=body, headers=_hdr())
+    if proof.status_code != 200:
+        return proof
+    return af.submit(c, person[1], entry, proof={"person": proof.json()["proof"]},
+                     via_session=False)
+
+
 def _invite(c, owner, email, actions=("read",), cid="W"):
     _as(c, owner[0])
     return c.post(f"{BASE}/invites", json={"resource_id": cid, "actions": list(actions),
@@ -228,38 +240,22 @@ def test_while_registration_is_paused_no_invite_goes_to_an_address_without_an_ac
 
 # -- H2 -------------------------------------------------------------------------------------------
 
-def test_a_grant_is_made_changed_and_revoked_by_origin_s_own_record(custody_client, people):
+def test_a_grant_is_made_changed_and_revoked_on_the_person_s_proof(custody_client, people):
     c = custody_client
     alice, bob = people["alice"], people["bob"]
     _own(c, alice)
     _as(c, alice[0])
-    r = c.post(f"{BASE}/grants", json={"resource_id": "W", "grantee_id": bob[0],
-                                       "actions": ["read"], "preview": _seen(c, "W")},
-               headers=_hdr())
-    assert r.status_code == 200, r.text
-    gid = r.json()["grant_id"]
+    gid = "g-W-bob"
+    af.ok(_through_mantle(c, alice, af.grant(gid, bob[0], "W", ["read"]), "W"))
     listed = c.get(f"{BASE}/grants", params={"resource_id": "W"}, headers=_hdr())
     assert listed.status_code == 200, listed.text
     mine = [g for g in listed.json()["grants"] if g["grant_id"] == gid]
     assert mine and mine[0]["grantee_id"] == bob[0] and mine[0]["actions"] == ["read"]
-    r = c.post(f"{BASE}/grants/{gid}/change", json={"actions": ["read", "update"]},
-               headers=_hdr())
-    assert r.status_code == 200, r.text
+    af.ok(_through_mantle(c, alice, af.grant(gid, bob[0], "W", ["read", "update"]), "W"))
     assert _row(gid) == (bob[0], "W", "read,update", "active")
-    r = c.post(f"{BASE}/grants/{gid}/revoke", headers=_hdr())
-    assert r.status_code == 200, r.text
+    af.ok(_through_mantle(c, alice, af.grant(gid, bob[0], "W", ["read", "update"],
+                                             state="revoked")))
     assert _row(gid)[3] == "revoked"
-
-
-def test_origin_refuses_a_grant_id_it_does_not_hold(custody_client, people):
-    c = custody_client
-    alice = people["alice"]
-    _own(c, alice)
-    _as(c, alice[0])
-    assert c.post(f"{BASE}/grants/g-decoy/revoke", headers=_hdr()).status_code == 404
-    assert c.post(f"{BASE}/grants/g-made-up/change", json={"actions": ["read"]},
-                  headers=_hdr()).status_code == 404
-    assert _row("g-made-up") is None
 
 
 def test_the_generic_session_route_makes_no_grant(custody_client, people):
@@ -270,9 +266,7 @@ def test_the_generic_session_route_makes_no_grant(custody_client, people):
     alice, mal = people["alice"], people["mal"]
     _own(c, alice)
     _as(c, alice[0])
-    af.ok(c.post(f"{BASE}/grants", json={"resource_id": "W", "grantee_id": mal[0],
-                                         "actions": ["read"], "preview": _seen(c, "W")},
-                 headers=_hdr()))
+    af.ok(_through_mantle(c, alice, af.grant("g-W-mal", mal[0], "W", ["read"]), "W"))
     decoy = af.grant("g-decoy", mal[0], "W", ["read"], state="revoked")
     made_up = af.grant("g-made-up", mal[0], "W", ["read", "share", "admin"])
     for entry in (decoy, made_up):

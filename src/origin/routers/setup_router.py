@@ -26,6 +26,7 @@ from origin.key_manager import delete_setup_token, get_setup_token
 from origin.db import persons as db_persons
 from origin.db.session import get_db
 from origin.services.email_address import require_canonical_email
+from origin.services import password_policy
 from origin.services.auth_service import (
     create_jwt_token,
     hash_password,
@@ -236,8 +237,8 @@ async def complete_setup(
     person_name = ""
 
     if body.operator:
-        if body.operator.password and len(body.operator.password) < 12:
-            raise HTTPException(status_code=422, detail="Password must be at least 12 characters")
+        if body.operator.password:
+            password_policy.require_password_policy(body.operator.password, status_code=422)
         password_hash = (
             await run_kdf(hash_password, body.operator.password)
             if body.operator.password else None

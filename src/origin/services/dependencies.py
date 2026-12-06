@@ -129,6 +129,13 @@ def resolve_auth(token: str, db: Session, request: Optional[Request] = None) -> 
         # (review 10, R5).
         from origin.services import not_before
         if not_before.ended(db, payload):
+            # A deactivation ends the person's tokens too; its answer stays the one clear 403.
+            from origin.db import persons as _persons
+            from origin.services.auth_service import refuse_if_deactivated
+            try:
+                refuse_if_deactivated(_persons.get_by_id(db, str(payload["sub"])))
+            except (ValueError, TypeError):
+                pass                                   # a sub that is no person id: just ended
             raise HTTPException(status_code=401, detail="this sign-in has ended; sign in again")
     if payload and "sub" in payload and _is_narrowed(payload):
         route = (request.method, request.url.path) if request is not None else None

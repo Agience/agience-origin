@@ -85,7 +85,7 @@ def run(argv: list[str] | None = None, out=print) -> int:
             out(f"no person is named {args.who!r}")
             return 1
         if args.verb == "deactivate":
-            person_service.deactivate(db, str(p.id), args.reason)
+            person_service.deprovision(db, str(p.id), args.reason)
             db.commit()
         elif args.verb == "reactivate":
             restored = (backed_up_hash(args.restore_password_from, str(p.id))

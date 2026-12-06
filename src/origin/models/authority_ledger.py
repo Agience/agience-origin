@@ -15,7 +15,7 @@ each bootstrap credential the operator obtained.
 """
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, Column, DateTime, Integer, String, Text
+from sqlalchemy import Boolean, Column, DateTime, Index, Integer, String, Text
 
 from origin.db.base import Base
 
@@ -57,6 +57,17 @@ class AuthorityEntry(Base):
     #: The operator who resolved an unconfirmed entry through the console, and when.
     resolved_by = Column(String(128), nullable=True)
     resolved_at = Column(DateTime(timezone=True), nullable=True)
+    #: The replica row the entry writes (`services.authority_ledger.row_key_of`): a grant's or a
+    #: key's id, or an edge's two ends; NULL for an entry that writes no such row. With `edge_dst`
+    #: it finds the entry before this one on the same row by an index, never by a walk of the log.
+    row_key = Column(String(300), nullable=True)
+    #: For an edge entry, the edge's `dst`.
+    edge_dst = Column(String(128), nullable=True)
+
+    __table_args__ = (
+        Index("ix_authority_ledger_row_key_seq", "row_key", "seq"),
+        Index("ix_authority_ledger_edge_dst_seq", "edge_dst", "seq"),
+    )
 
 
 class AuthorityBatch(Base):
@@ -89,7 +100,8 @@ class AuthorityBootstrapWindow(Base):
     opened_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
     expires_at = Column(DateTime(timezone=True), nullable=False)
     closed_at = Column(DateTime(timezone=True), nullable=True)
-    #: When the ledger already has ordinary entries: the unseen ids this window may state.
+    #: When the ledger already has ordinary entries: the unseen ids this window may state. Cleared
+    #: once the window is closed or expired.
     ids = Column(Text, nullable=True)
 
 
@@ -126,6 +138,7 @@ class AuthorityGrant(Base):
     target_digest = Column(String(64), nullable=True)
     max_claims = Column(Integer, nullable=True)
     claimed_from = Column(String(128), nullable=True, index=True)   # the invite a claim spent
+    name = Column(String(128), nullable=True)           # a key member's: the role it gives the key
     created_by = Column(String(128), nullable=False)
     seq = Column(Integer, nullable=False)
 
@@ -199,6 +212,17 @@ class InviteAddress(Base):
     email = Column(String(254), nullable=False)
     sent_at = Column(DateTime(timezone=True), nullable=False,
                      default=lambda: datetime.now(timezone.utc))
+
+
+class SignoutNotice(Base):
+    """A signed sign-out notice for the authority service that it has not yet taken
+    (`services.signout_notice`): kept until the service answers it, or until it expires."""
+
+    __tablename__ = "signout_notices"
+
+    jti = Column(String(64), primary_key=True)
+    token = Column(Text, nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
 
 
 class AuthorityJobGrant(Base):

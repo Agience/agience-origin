@@ -33,9 +33,12 @@ from origin.models.authority_ledger import (
 )
 from origin.models.decision_note import DecisionNote, DecisionRequest, DecisionSpend
 from origin.models.agent_approval import AgentApproval
+from origin.models.scim_group import ScimGroup, ScimGroupMember
 
 __all__ = [
     "AgentApproval",
+    "ScimGroup",
+    "ScimGroupMember",
     "UseNonce",
     "CredentialSeal",
     "BillingRecipient",

@@ -25,12 +25,15 @@ from fastapi.routing import APIRoute
 from origin.main import app
 from origin.services.dependencies import get_auth
 from origin.services.operator_console import get_console_auth
+from origin.routers.scim_router import get_scim_provider
 
 #: The authenticators. `get_auth` everywhere; `get_console_auth` (the operator console's own token,
 #: an audience no other service receives) on `/oracle/*` alone, which by decision (John,
 #: 2026-11-01) must not accept an ordinary access token. `_require_operator` is still not one: it
-#: is the authorization and step-up on top of the console's authentication.
-AUTHENTICATORS = {get_auth, get_console_auth}
+#: is the authorization and step-up on top of the console's authentication. `get_scim_provider`
+#: (an identity provider's SCIM credential, a server credential with the `scim` scope) on
+#: `/scim/v2/*` alone.
+AUTHENTICATORS = {get_auth, get_console_auth, get_scim_provider}
 
 
 # =============================================================================
@@ -61,6 +64,8 @@ PUBLIC = {
     "(cookie, custom header, the web app's Origin), never on a bearer (review 23)",
     ("POST", "/auth/me/authority/mantle-token"): "the token for Mantle, issued in the person's Origin "
     "session (cookie, custom header, the web app's Origin), never on a bearer (review 23)",
+    ("POST", "/auth/me/authority/grant-proof"): "a proof for one grant change, issued in the "
+    "person's Origin session (cookie, custom header, the web app's Origin), never on a bearer",
     ("POST", "/auth/me/authority/entries"): "authenticated by the person's Origin session cookie, "
                                             "with a custom header and the web app's origin (review 12)",
     ("POST", "/auth/me/authority/preview"): "what Origin holds about a resource, read in the person's Origin "
@@ -70,16 +75,15 @@ PUBLIC = {
     # Review 13: grants and invites from Origin's own record, in the same session as above.
     ("GET", "/auth/me/authority/grants"): "Origin's record of a resource's grants, shown in the person's "
                                           "Origin session to a holder of Share or Admin",
-    ("POST", "/auth/me/authority/grants"): "a grant made in the person's Origin session (cookie, custom "
-                                           "header, the web app's origin); Origin mints its id",
-    ("POST", "/auth/me/authority/grants/{grant_id}/change"): "a change to a grant Origin holds, built from "
-                                                             "its own row, in the Origin session",
-    ("POST", "/auth/me/authority/grants/{grant_id}/revoke"): "a revocation of a grant Origin holds, built "
-                                                             "from its own row, in the Origin session",
     ("POST", "/auth/me/authority/invites"): "an invite Origin makes and mails to the address given, in the "
                                             "owner's Origin session; the token is in the mail alone",
     ("POST", "/auth/me/authority/invite-context"): "what an invite is, shown in the opener's Origin "
                                                    "session; carries nothing that claims it",
+    ("POST", "/auth/me/authority/invite-target"): "the digest of an invitee's address for an invite "
+                                                  "made at Mantle, in the owner's Origin session",
+    ("POST", "/auth/me/authority/invites/{invite_id}/mail"): "the maker of an invite made at Mantle "
+                                                             "mails it, with its own token, in their "
+                                                             "Origin session",
     # FR-004: invites that name the person arrive in the app; the same Origin session as above.
     ("GET", "/auth/me/authority/invites/incoming"): "the live invites naming the person (their id or verified "
                                                     "address), listed in their Origin session",
@@ -158,6 +162,14 @@ PUBLIC = {
                                "sent, as the sign-up form's is",
     ("POST", "/feedback"): "feedback from anyone; admitted by FR-027's tests and ceilings, filed "
                            "only into the Feedback collection, the same thank-you either way",
+    # A first provider sign-in for an address an account has (`link_claims`): the claim id is the
+    # handle, and only that account's own passkey or mailed code completes it.
+    ("GET", "/auth/link-claim"): _PREAUTH + " — the page a provider sign-in lands on",
+    ("GET", "/auth/link-claim/{cid}"): _PREAUTH,
+    ("POST", "/auth/link-claim/{cid}/passkey-options"): _PREAUTH,
+    ("POST", "/auth/link-claim/{cid}/passkey"): _PREAUTH + " — the account's passkey is the proof",
+    ("POST", "/auth/link-claim/{cid}/code"): _PREAUTH + " — mails only the account's own address",
+    ("POST", "/auth/link-claim/{cid}/verify"): _PREAUTH + " — the mailed code is the proof",
     ("POST", "/auth/otp/request"): _PREAUTH,
     ("POST", "/auth/otp/verify"): _PREAUTH,
     ("POST", "/auth/passkey/login-options"): _PREAUTH,
@@ -233,6 +245,8 @@ def test_every_route_requires_auth_unless_declared_public(method, path):
     if get_console_auth in deps:
         assert path.startswith(("/oracle/", "/auth/clients")), (
             f"{method} {path}: the console token is for /oracle/* and server credentials")
+    assert (get_scim_provider in deps) == path.startswith("/scim/v2/"), (
+        f"{method} {path}: a SCIM credential is accepted on /scim/v2/* alone, and every SCIM route takes it")
     assert deps & AUTHENTICATORS, (
         "%s %s does not reach get_auth, directly or through a sub-dependency. If it is meant to "
         "answer without authentication, add it to PUBLIC in this file WITH A REASON — do not "

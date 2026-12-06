@@ -162,7 +162,7 @@ def _ensure_operator(db: Session, operator: dict) -> bool:
         is_secret=False,
         category="platform",
     )
-    logger.info("manifest: created operator %s (%s)", person.id, email)
+    logger.info("manifest: created operator %s (address %s)", person.id, origin_auth.log_tag(email))
     return True
 
 

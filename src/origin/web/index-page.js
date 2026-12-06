@@ -134,6 +134,15 @@ async function renderProviders() {
   catch (e) { return; }               // offline: the password form still works, so say nothing
   if (!r.ok) return;
   let d; try { d = await r.json(); } catch (e) { return; }
+  // While an upstream identity provider signs people in, Origin's own sign-in is off: its password
+  // form, code sign-in and registration are removed, not shown and then refused, and the provider's
+  // button stands alone.
+  const local = !(d && d.identity_provider && d.identity_provider !== "origin");
+  if (!local) {
+    $("#loginForm").remove();
+    $("#otpToggle").closest(".row").remove();
+    $("#toRegister").closest(".row").remove();
+  }
   const list = (d && d.providers) || [];
   if (!list.length) return;           // none configured — render nothing, not an empty divider
   const box = $("#providers");
@@ -147,7 +156,7 @@ async function renderProviders() {
     b.onclick = () => { b.disabled = true; startFederated(p.name); };
     box.appendChild(b);
   }
-  $("#provSep").classList.remove("hidden");
+  if (local) $("#provSep").classList.remove("hidden");
 }
 
 

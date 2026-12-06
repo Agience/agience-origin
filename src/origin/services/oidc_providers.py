@@ -1,4 +1,4 @@
-﻿"""OAuth provider registry for Origin.
+"""OAuth provider registry for Origin.
 
 Owns the Authlib `OAuth` instance, the `REGISTERED_PROVIDERS` map, and the
 `reload_oauth_providers` function (called from lifespan after settings load).

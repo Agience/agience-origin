@@ -12,6 +12,8 @@ Covers:
 
 from __future__ import annotations
 
+import base64
+
 import importlib
 
 import pytest
@@ -150,6 +152,19 @@ def test_origin_verifies_no_nonce(auth_modules):
     assert not hasattr(verify, "verify_nonce")
     token, _exp = auth_modules["auth_service"].issue_nonce(key_id="k1", artifact_id="a1", secret="s")
     assert token
+
+
+def test_two_challenges_issued_in_the_same_second_differ(auth_modules, monkeypatch):
+    """The resource server spends each challenge once, so two visitors given one in the same
+    second must not be given the same one."""
+    auth_service = auth_modules["auth_service"]
+    monkeypatch.setattr(auth_service.time, "time", lambda: 1_800_000_000.0)
+    a, exp = auth_service.issue_nonce(key_id="k1", artifact_id="a1", secret="s")
+    b, _ = auth_service.issue_nonce(key_id="k1", artifact_id="a1", secret="s")
+    assert a != b
+    stamp = base64.urlsafe_b64decode(a).decode().split(":", 1)[0]
+    assert stamp.split(".")[0] == "1800000000"
+    assert exp.timestamp() == 1_800_000_000 + auth_service.NONCE_TTL_SECONDS
 
 
 def test_api_key_format(auth_modules):

@@ -16,7 +16,7 @@ from origin import config
 from origin.db import person_identities as db_identities
 from origin.db import persons as db_persons
 from origin.models.person import Person
-from origin.services.auth_service import is_person_allowed
+from origin.services.auth_service import is_person_allowed, log_tag
 from origin.services.email_address import canonical_email, lookup_email, require_canonical_email
 
 
@@ -147,7 +147,8 @@ def get_or_create_user_by_oidc_identity(
     name = (name or "").strip() or "User"
     google_id = oidc_subject if oidc_provider == "google" else None
     if not is_person_allowed(google_id, email):
-        logger.warning("Login denied: provider=%r subject=%r email=%r", oidc_provider, oidc_subject, email)
+        logger.warning("Login denied: provider=%r subject=%r address %s", oidc_provider, oidc_subject,
+                       log_tag(email))
         raise PermissionError("Person is not allowed to access this system")
 
     existing = get_user_by_oidc_identity(db, oidc_provider, oidc_subject)
@@ -397,13 +398,28 @@ def deactivate(db: Session, user_id: str, reason: str) -> Person:
         from datetime import datetime, timezone
         user.deactivated_at = datetime.now(timezone.utc)
     user.deactivated_reason = reason
-    # Every refresh token of theirs ends with the account, and stays ended if it is reactivated.
-    from origin.services import origin_session, refresh_tokens
-    refresh_tokens.revoke_person(db, str(user.id))
-    # And every Origin session: no session route serves them (the routes refuse a deactivated
-    # person too), and a reactivated account signs in again.
-    origin_session.revoke_person(db, str(user.id))
+    # Every sign-in of theirs ends with the account and stays ended if it is reactivated: refresh
+    # tokens, Origin sessions (the session routes refuse a deactivated person too), and every token
+    # issued before now at every peer, which refuse it at their next poll of Origin's sign-in
+    # bounds (prism.trust.not_before, every 15 s). So do the approvals of their agent sessions, at
+    # the session's next exchange.
+    from origin.services import agent_sessions
+    from origin.services.sign_ins import end_all_sign_ins
+    end_all_sign_ins(db, str(user.id))
+    agent_sessions.revoke_approvals(db, person=str(user.id))
     db.flush()
+    return user
+
+
+def deprovision(db: Session, user_id: str, reason: str) -> Person:
+    """Switch an account off and end everything it can still reach: `deactivate`, committed, then
+    every live job grant the person made, revoked on the authority ledger (as sign-out-everywhere
+    does). Commits."""
+    user = deactivate(db, user_id, reason)
+    db.commit()
+    from origin.services import authority_ledger
+    authority_ledger.revoke_person_job_grants(db, str(user.id))
+    db.commit()
     return user
 
 
@@ -431,6 +447,25 @@ def set_email_verified(db: Session, user_id: str, verified: bool = True) -> Pers
     user.email_verified = verified
     db.flush()
     return user
+
+
+def confirm_address_by_code(person: Person) -> bool:
+    """Confirm a person's address because a code mailed to it was redeemed. Caller commits.
+
+    The code proves who holds the mailbox, not who chose the password: registration takes no proof
+    of the address, so a password set while the address was unconfirmed may be a stranger's. It is
+    dropped, as the email-confirm route's `disown` drops it, and the holder signs in with codes or
+    sets a password of their own. An address already confirmed keeps its password. Returns True
+    when a password was dropped."""
+    if person.email_verified:
+        return False
+    person.email_verified = True
+    if not person.password_hash:
+        return False
+    person.password_hash = None
+    logger.info("address of person %s confirmed by a sign-in code; the password set before it "
+                "was confirmed was dropped", person.id)
+    return True
 
 
 def expire_unverified(db: Session, now=None) -> int:

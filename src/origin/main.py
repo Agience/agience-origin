@@ -34,6 +34,7 @@ from origin.routers.auth_router import auth_router as auth_router_module
 from origin.routers.auth_router import internal_router as auth_internal_router
 from origin.routers.auth_router import root_router as auth_root_router
 from origin.routers.otp_router import otp_router
+from origin.routers.link_claim_router import link_claim_router
 from origin.routers.passkey_router import passkey_router
 from origin.routers.feedback_router import feedback_router
 from origin.routers.notes_router import notes_router
@@ -44,6 +45,7 @@ from origin.routers.oracle_router import oracle_router
 from origin.routers.key_share_router import delegation_router, key_share_router
 from origin.routers.authority_router import authority_router
 from origin.services import account_notify
+from origin.services import identity_mode
 from origin.services import loop_watch
 from origin.services import manifest as manifest_loader
 from origin.services.dependencies import KdfAdmissionRefused, kdf_admission_refused_handler
@@ -237,13 +239,15 @@ def _apply_db_settings_to_config() -> None:
     config.CUSTOM_OIDC_REDIRECT_URI = _pref("auth.oidc.redirect_uri")
     config.CUSTOM_OIDC_SCOPES = _pref("auth.oidc.scopes", default="openid email profile")
 
-    # Branding / URIs — Origin signs JWTs with `iss = AUTHORITY_ISSUER`. Default
-    # to `ORIGIN_URI` env so dev works without DB settings.
+    config.IDENTITY_PROVIDER = _pref("auth.identity_provider", default="origin")
+
+    # Branding / URIs — Origin signs JWTs with `iss = AUTHORITY_ISSUER`, settled below from the
+    # `AUTHORITY_ISSUER` env, then the `ORIGIN_URI` env, then the stored facet URI.
     fe = platform_settings.get("branding.facet_uri")
     # The environment wins over the stored value: an explicitly-set `FACET_URI` is an operator's
     # deliberate instruction and outranks stored configuration (12-factor). A deployment relying
-    # on the stored value sets no env var and is unaffected. `AUTHORITY_ISSUER` below applies the
-    # same precedence — env first, stored value second — so the two settings agree.
+    # on the stored value sets no env var and is unaffected. The issuer below applies the same
+    # precedence, env first and stored value second, so the two settings agree.
     config.FACET_URI = os.getenv("FACET_URI") or fe or config.FACET_URI
 
     # The plural follows the same precedence as `FACET_URI` above: env wins when set and
@@ -286,9 +290,7 @@ def _apply_db_settings_to_config() -> None:
                 if isinstance(_sso_db, str) else list(_sso_db)
             )
 
-    config.AUTHORITY_ISSUER = (
-        os.getenv("ORIGIN_URI") or fe or getattr(config, "AUTHORITY_ISSUER", "http://localhost:8080")
-    )
+    config.settle_issuer(fe)
 
     # Allow lists (used by `is_person_allowed`).
     raw = platform_settings.get("auth.allowed_emails", "")
@@ -418,9 +420,12 @@ async def lifespan(app: FastAPI):
         _apply_db_settings_to_config()
     reload_oauth_providers()
 
-    sweep = None
+    sweep = resend = None
     if os.getenv("ORIGIN_SKIP_DB_SETTINGS") != "1":
-        sweep = asyncio.create_task(_expire_unverified_hourly())
+        sweep = asyncio.create_task(_sweep_hourly())
+        # Sign-out notices the authority service has not taken yet, sent again (B-5131).
+        from origin.services import signout_notice
+        resend = asyncio.create_task(signout_notice.resend_forever())
     # A held event loop stops every request at once and logs nothing; this writes its stacks.
     loop_watch_task = asyncio.create_task(loop_watch.watch())
 
@@ -429,23 +434,25 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         loop_watch_task.cancel()
-        if sweep is not None:
-            sweep.cancel()
+        for task in (sweep, resend):
+            if task is not None:
+                task.cancel()
 
 
-async def _expire_unverified_hourly() -> None:
-    """FR-027: once an hour, the first an hour after start, delete accounts nobody verified."""
-    from origin.services.person_service import expire_unverified
+async def _sweep_hourly() -> None:
+    """Once an hour, the first an hour after start, the hourly sweep (`services.hourly_sweep`):
+    unverified accounts (FR-027), expired OTP codes and spent passkey challenges."""
+    from origin.services.hourly_sweep import sweep
 
     while True:
         await asyncio.sleep(3600)
         try:
             def _run() -> None:
                 with SessionLocal() as session:
-                    expire_unverified(session)
+                    sweep(session)
             await asyncio.to_thread(_run)
         except Exception:
-            logger.exception("unverified-account sweep failed")
+            logger.exception("hourly sweep failed")
 
 
 def _registered_providers() -> dict:
@@ -599,6 +606,15 @@ if _forwarded:
 
 
 @app.middleware("http")
+async def _local_sign_in_off(request: Request, call_next):
+    """A node whose people sign in through an upstream identity provider refuses Origin's own
+    sign-in and registration routes (`identity_mode.refuses`)."""
+    if identity_mode.refuses(request.url.path):
+        return JSONResponse(status_code=403, content={"detail": identity_mode.REFUSED_DETAIL})
+    return await call_next(request)
+
+
+@app.middleware("http")
 async def _pages_are_never_framed(request: Request, call_next):
     """Every HTML response carries a CSP that forbids framing and inline script, and is not
     framable by older browsers either (`X-Frame-Options: DENY`): `/login`, `/account`, `/passkey`,
@@ -639,6 +655,7 @@ app.include_router(auth_root_router)
 app.include_router(auth_internal_router)
 app.include_router(passkey_router)
 app.include_router(otp_router)
+app.include_router(link_claim_router)
 app.include_router(server_credentials_router)
 # Origin exposes no grant or API-key HTTP surface: its own grants and keys tables serve its own
 # auth and platform-admin management, and are never read over the wire.
@@ -653,6 +670,11 @@ app.include_router(feedback_router)
 app.include_router(notes_router)
 from origin.routers.authority_session_router import authority_session_router  # noqa: E402 (review 12)
 app.include_router(authority_session_router)
+# SCIM 2.0: an identity provider provisions and deprovisions people and groups.
+from origin.routers.scim_router import scim_error_handler, scim_router  # noqa: E402
+from origin.services.scim import ScimError  # noqa: E402
+app.add_exception_handler(ScimError, scim_error_handler)
+app.include_router(scim_router)
 
 
 # ---------------------------------------------------------------------------

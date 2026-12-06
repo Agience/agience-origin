@@ -52,9 +52,16 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _operator(db) -> str:
+    """The platform operator, with the issuer settled as Origin's startup settles it, so the
+    credential this script signs carries the `iss` the running Origin verifies."""
+    import os
+
+    from origin import config
     from origin.services.platform_settings_service import settings as platform_settings
 
     platform_settings.load_all(db)
+    if os.getenv("ORIGIN_SKIP_DB_SETTINGS") != "1":
+        config.settle_issuer(platform_settings.get("branding.facet_uri"))
     operator = platform_settings.get("platform.operator_id")
     return str(operator) if operator else ""
 

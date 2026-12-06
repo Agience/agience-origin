@@ -225,6 +225,31 @@ def test_the_budget_is_case_insensitive():
     assert guess_budget.password_attempts_exhausted("aLiCe") is True
 
 
+def test_every_spelling_of_one_address_spends_one_budget(anon_client):
+    """The lookup reads `a@example.com.`, `A@Example.com` and `a@example.com` as one stored
+    address, so the budget does too: ten failures on the dotted form refuse the plain form 429."""
+    cap = guess_budget.password_window_cap()
+    with patch(
+        "origin.routers.auth_router.platform_settings.get_bool", return_value=True
+    ), patch(
+        "origin.routers.auth_router.person_service.get_user_by_email",
+        return_value=_person(email="a@example.com"),
+    ), patch(
+        "origin.routers.auth_router.verify_password", return_value=False
+    ):
+        codes = [_login(anon_client, "a@example.com.").status_code for _ in range(cap)]
+        assert codes == [401] * cap, "each attempt inside the budget reaches the check"
+        assert _login(anon_client, "a@example.com").status_code == 429
+        assert _login(anon_client, " A@Example.COM ").status_code == 429
+        assert _login(anon_client, "b@example.com").status_code == 401   # another address
+
+
+def test_an_address_with_a_unicode_domain_shares_its_ascii_budget():
+    for _ in range(guess_budget.password_window_cap()):
+        guess_budget.record_password_failure("a@bücher.example")
+    assert guess_budget.password_attempts_exhausted("a@xn--bcher-kva.example") is True
+
+
 def test_tracked_identifiers_are_bounded(monkeypatch):
     """The counter is reachable unauthenticated and keyed by caller-supplied text.
 

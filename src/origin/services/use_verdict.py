@@ -32,7 +32,7 @@ persona made, and the persona opens nothing on it.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 from sqlalchemy.orm import Session
@@ -52,6 +52,9 @@ class PersonaCredential:
     subject: str
     jti: str
     kind: str                # person | platform
+    #: The delegation's claims as `verify_token` verified them, so a caller needing more of them
+    #: reads these rather than verifying the signature again.
+    claims: dict = field(default_factory=dict, compare=False, hash=False, repr=False)
 
 
 def verify_persona_credential(db: Session, token: str) -> PersonaCredential:
@@ -91,7 +94,7 @@ def verify_persona_credential(db: Session, token: str) -> PersonaCredential:
         from origin.service_identity import get_system_principal_id
         if aud != "mantle" or subject != (get_system_principal_id() or None):
             raise UseRefused("a platform purpose's delegation for another principal")
-        return PersonaCredential(persona, subject, jti, "platform")
+        return PersonaCredential(persona, subject, jti, "platform", claims)
     scopes = str(scope or "").split()
     if aud != "mantle" or any(
             not s.startswith(f"persona:{persona}") for s in scopes):
@@ -101,7 +104,7 @@ def verify_persona_credential(db: Session, token: str) -> PersonaCredential:
         _live_person(db, subject)
     except CredentialRefused as exc:
         raise UseRefused(str(exc)) from None
-    return PersonaCredential(persona, subject, jti, "person")
+    return PersonaCredential(persona, subject, jti, "person", claims)
 
 
 def _grant(rc, subject: str, node: str, action: str) -> Optional[str]:

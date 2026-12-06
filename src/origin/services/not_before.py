@@ -59,8 +59,12 @@ def end_access(db: Session, person_id: str) -> None:
 
 
 def end_all(db: Session, person_id: str) -> None:
-    """Sign-out-everywhere: the person's access and refresh tokens issued before now end."""
+    """Sign-out-everywhere: the person's access and refresh tokens issued before now end, and a
+    sign-out notice for them waits for the authority service, when one is configured
+    (`signout_notice.queue`; written with the caller's commit)."""
+    from origin.services import signout_notice
     _set(db, person_id, access=True, refresh=True)
+    signout_notice.queue(db, person_id)
 
 
 def end_everyone(db: Session) -> None:

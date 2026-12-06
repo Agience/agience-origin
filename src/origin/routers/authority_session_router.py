@@ -9,10 +9,9 @@ ledger rules as any of the person's, appended as theirs (`authority_ledger.sessi
     POST /auth/me/authority/entries          {"entry": <edge entry>}  -> the receipt
     GET  /auth/me/authority/grants?resource_id=<id>                  -> {"grants": [...]}
     POST /auth/me/authority/preview          {resource_id}  -> {resource_detail, parents[], parent_details[], grantees[], preview}
-    POST /auth/me/authority/grants           {resource_id, grantee_id, actions[], preview, effect?, expires_at?}
-    POST /auth/me/authority/grants/{id}/change   {actions[], expires_at?}
-    POST /auth/me/authority/grants/{id}/revoke
     POST /auth/me/authority/invites          {resource_id, actions[], email, preview, resource_name?, expires_at?}
+    POST /auth/me/authority/invite-target    {email}: the canonical address's digest, for an invite made at Mantle
+    POST /auth/me/authority/invites/{id}/mail {email, token, resource_name?}: mail an invite made at Mantle
     POST /auth/me/authority/invite-context   {token}
     POST /auth/me/authority/claim            {token}
     POST /auth/me/authority/narrow           {audience, scope?}  -> a delegation narrowed to it
@@ -24,11 +23,10 @@ ledger rules as any of the person's, appended as theirs (`authority_ledger.sessi
         from an account whose address is not verified)   400 malformed
         404 a grant or invite Origin does not hold
 
-Grants are Origin's own record (review 13, H2). The person's view of a resource's grants, and the
-prior state of every change, are read from Origin's replica in the session; a grant is made with
-an id Origin mints, and changed or revoked by an id Origin holds, the entry built from Origin's
-row. Nothing a caller restates from Mantle's listing reaches the ledger: the generic route makes
-edge changes only.
+Grants are Origin's own record (review 13, H2). The person's view of a resource's grants is read
+from Origin's replica in the session. A direct grant, its change and its revoke are made at Mantle
+on the person's proof for exactly that entry (`POST /auth/me/authority/grant-proof`), which Origin
+co-signs; no route here makes, changes or revokes one. The generic route makes edge changes only.
 
 Invites are Origin's to make and to mail (review 13, H1; John, 2026-11-03). Origin mints the
 claim token, targets the invite at the address the owner gives (claimable once, by the person whose
@@ -57,6 +55,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 
 from origin.db.session import get_db
+from origin.services import invite_settle
 
 logger = logging.getLogger(__name__)
 
@@ -105,10 +104,14 @@ def _person(request: Request, db: Session) -> str:
     _check_csrf(request)
     person = origin_session.person_of(request, db)
     if not person:
+        logger.warning("authority %s refused 401: Origin session %s", request.url.path,
+                       origin_session.refusal(request, db))
         raise HTTPException(status_code=401, detail="sign in at Origin: an authority change is "
                             "made in your Origin session")
     row = db_persons.get_by_id(db, str(person))
     if row is None:
+        logger.warning("authority %s refused 401: Origin session's person not found",
+                       request.url.path)
         raise HTTPException(status_code=401, detail="sign in at Origin: an authority change is "
                             "made in your Origin session")
     refuse_if_deactivated(row)
@@ -155,6 +158,27 @@ def mantle_token(request: Request, body: dict = Body(default={}),
             "expires_in": auth_service.MANTLE_TOKEN_TTL_SECONDS}
 
 
+@authority_session_router.post("/grant-proof")
+def grant_proof(request: Request, body: dict = Body(default={}), db: Session = Depends(get_db)):
+    """The signed-in person's proof for one grant change Mantle prepared (`POST /grants/prepare`):
+    a token bound to that entry's digest, good once, for 60 seconds. Mantle relays it with the
+    change, and Origin's co-signer takes the change on it. Issued only here, in the person's
+    Origin session, never on a token a node holds."""
+    from origin.services import grant_proof as _grant_proof
+
+    person = _person(request, db)
+    entry = (body or {}).get("entry") if isinstance(body, dict) else None
+    if not isinstance(entry, dict) or entry.get("kind") != "grant":
+        raise HTTPException(status_code=400, detail="a grant entry, as Mantle prepared it")
+    resource_id = str(entry.get("resource_id") or "")
+    if (entry.get("state") == "active" and entry.get("grantee_type") == "user"
+            and _may_share(db, person, resource_id)):
+        # As for a grant made here: the owner confirmed Origin's preview of the item (review 15).
+        _confirmed_preview(db, resource_id, body)
+    return {"proof": _grant_proof.issue(person, entry),
+            "expires_in": _grant_proof.TTL_SECONDS}
+
+
 def _append(db: Session, person: str, entry: dict, proof: Optional[dict] = None) -> dict:
     from origin.services import authority_ledger
     try:
@@ -198,9 +222,10 @@ def _display_name(db: Session, person_id: str) -> str:
     return (getattr(who, "name", "") or "") if who is not None else ""
 
 
-def _listed(db: Session, g) -> dict:
-    """A grant as the owner's sharing dialog lists it: a person grantee named, and an invite with
-    how many times it was claimed, so a spent one is shown as spent."""
+def _listed(db: Session, g, admin: bool = False) -> dict:
+    """A grant as the sharing dialog lists it: a person grantee named, and an invite with how many
+    times it was claimed, so a spent one is shown as spent. A pending invite's address and sent time
+    go only to an admin of the item (admin), the owner John's decision of 2026-11-14 names."""
     v = _grant_view(g)
     if g.grantee_type == "user":
         # By display name, else verified address, as an invite names its sender (BUG-078).
@@ -211,54 +236,22 @@ def _listed(db: Session, g) -> dict:
         v["claims"] = (db.query(AuthorityGrant)
                        .filter(AuthorityGrant.claimed_from == g.grant_id).count())
         # Whom a pending email invite went to, and when (BUG-069): only while it is pending.
-        sent = db.get(InviteAddress, g.grant_id) if _pending(g, v["claims"]) else None
+        waiting = admin and invite_settle.pending(g, v["claims"])
+        sent = db.get(InviteAddress, g.grant_id) if waiting else None
         if sent is not None:
             v["invited_address"] = sent.email
             v["sent_at"] = sent.sent_at.isoformat() if sent.sent_at else None
     return v
 
 
-def _pending(g, claims: int) -> bool:
-    """Is this invite still waiting to be claimed: live, unexpired and not spent?"""
-    from datetime import datetime, timezone
-    if g.state != "active" or g.effect != "allow":
-        return False
-    if g.max_claims is not None and claims >= g.max_claims:
-        return False
-    if g.expires_at:
-        try:
-            when = datetime.fromisoformat(str(g.expires_at).replace("Z", "+00:00"))
-            if when.tzinfo is None:
-                when = when.replace(tzinfo=timezone.utc)
-            if when <= datetime.now(timezone.utc):
-                return False
-        except ValueError:
-            pass
-    return True
-
-
-def _forget_addresses(db: Session, *grant_ids: str) -> None:
-    """Delete the stored address of each named invite that is no longer pending (BUG-069): an
-    address is kept only while its invite waits to be claimed."""
-    from origin.models.authority_ledger import AuthorityGrant, InviteAddress
-    gone = False
-    for gid in grant_ids:
-        row = db.get(InviteAddress, gid)
-        if row is None:
-            continue
-        g = db.get(AuthorityGrant, gid)
-        claims = (db.query(AuthorityGrant).filter(AuthorityGrant.claimed_from == gid).count()
-                  if g is not None else 0)
-        if g is None or not _pending(g, claims):
-            db.delete(row)
-            gone = True
-    if gone:
-        db.commit()
-
-
 def _may_share(db: Session, person: str, resource_id: str) -> bool:
     from origin.services import authority_ledger
     return authority_ledger.reach(db).has_any_action(person, resource_id, "share", "admin")
+
+
+def _may_admin(db: Session, person: str, resource_id: str) -> bool:
+    from origin.services import authority_ledger
+    return authority_ledger.reach(db).has_any_action(person, resource_id, "admin")
 
 
 def _actions(value) -> list:
@@ -283,7 +276,8 @@ def _entry_from(row, **changes) -> dict:
              "expires_at": v["expires_at"],
              "target": ({"kind": row.target_kind, "digest": row.target_digest}
                         if row.target_kind else None),
-             "max_claims": row.max_claims}
+             "max_claims": row.max_claims,
+             **({"name": row.name} if getattr(row, "name", None) else {})}
     entry.update(changes)
     return entry
 
@@ -378,68 +372,17 @@ def preview(request: Request, body: dict = Body(...), db: Session = Depends(get_
 
 @authority_session_router.get("/grants")
 def list_grants(request: Request, resource_id: str, db: Session = Depends(get_db)):
-    """Origin's own record of the grants on a resource, for a person who may share it."""
+    """Origin's own record of the grants on a resource, for a person who may share it: names for
+    each person grantee, and a pending invite's address and sent time only for an admin (B-5087)."""
     from origin.models.authority_ledger import AuthorityGrant
 
     person = _person(request, db)
     if not _may_share(db, person, resource_id):
         raise HTTPException(status_code=403, detail="you hold neither Share nor Admin on this")
     rows = list(db.query(AuthorityGrant).filter(AuthorityGrant.resource_id == resource_id))
-    _forget_addresses(db, *[g.grant_id for g in rows if g.grantee_type == "invite"])
-    return {"resource_id": resource_id, "grants": [_listed(db, g) for g in rows]}
-
-
-@authority_session_router.post("/grants")
-def make_grant(request: Request, body: dict = Body(...), db: Session = Depends(get_db)):
-    """A grant (or a deny) the person makes; Origin mints its id."""
-    import uuid as _uuid
-
-    person = _person(request, db)
-    resource_id, grantee_id = body.get("resource_id"), body.get("grantee_id")
-    if not isinstance(resource_id, str) or not isinstance(grantee_id, str):
-        raise HTTPException(status_code=400, detail="resource_id and grantee_id are required")
-    effect = body.get("effect") or "allow"
-    if effect not in ("allow", "deny"):
-        raise HTTPException(status_code=400, detail="effect is allow or deny")
-    # A person, or a parent artifact that may invoke this one (FR-007): the parent's grant opens
-    # nothing to anyone, so it shows no preview; the ledger's own rule decides it.
-    grantee_type = body.get("grantee_type") or "user"
-    if grantee_type not in ("user", "artifact"):
-        raise HTTPException(status_code=400, detail="grantee_type is user or artifact")
-    if grantee_type == "user" and _may_share(db, person, resource_id):
-        # One who may not share is refused by the ledger's own rule, previewed or not.
-        _confirmed_preview(db, resource_id, body)
-    entry = {"kind": "grant", "grant_id": f"g-{_uuid.uuid4()}", "grantee_id": grantee_id,
-             "grantee_type": grantee_type, "resource_id": resource_id,
-             "actions": _actions(body.get("actions")), "effect": effect, "state": "active",
-             "expires_at": body.get("expires_at"), "target": None, "max_claims": None}
-    return {**_append(db, person, entry), "grant_id": entry["grant_id"]}
-
-
-@authority_session_router.post("/grants/{grant_id}/change")
-def change_grant(grant_id: str, request: Request, body: dict = Body(...),
-                 db: Session = Depends(get_db)):
-    """A change to a grant Origin holds, built from Origin's own row."""
-    person = _person(request, db)
-    row = _held(db, grant_id)
-    if row.grantee_type != "user":
-        raise HTTPException(status_code=400, detail="an invite is revoked, not changed")
-    changes = {"actions": _actions(body.get("actions")), "state": "active"}
-    if "expires_at" in body:
-        changes["expires_at"] = body.get("expires_at")
-    return _append(db, person, _entry_from(row, **changes))
-
-
-@authority_session_router.post("/grants/{grant_id}/revoke")
-def revoke_grant(grant_id: str, request: Request, db: Session = Depends(get_db)):
-    """A grant or invite Origin holds, revoked, built from Origin's own row."""
-    person = _person(request, db)
-    row = _held(db, grant_id)
-    receipt = _append(db, person, _entry_from(row, state="revoked"))
-    if row.grantee_type == "invite":
-        _retire_record_read(db, person, grant_id)
-    _forget_addresses(db, grant_id)
-    return receipt
+    invite_settle.forget_addresses(db, *[g.grant_id for g in rows if g.grantee_type == "invite"])
+    admin = _may_admin(db, person, resource_id)
+    return {"resource_id": resource_id, "grants": [_listed(db, g, admin) for g in rows]}
 
 
 def _invite_by_token(db: Session, token):
@@ -482,31 +425,12 @@ async def make_invite(request: Request, body: dict = Body(...), db: Session = De
     import uuid as _uuid
 
     from origin import config
-    from origin.db import persons as db_persons
-    from origin.models.person import Person
     from origin.services import authority_ledger, email_service
-    from origin.services.person_service import registration_paused
 
-    from origin.services.email_address import canonical_email
-
-    person = _person(request, db)
-    # The mail names its sender by their verified address, so the invitee can tell who sent it: an
-    # account whose address is not verified sends no invite.
-    owner = db.get(Person, _uuid.UUID(person)) if _is_uuid(person) else None
-    if owner is None or not owner.email_verified or "@" not in (owner.email or ""):
-        raise HTTPException(status_code=403, detail="verify your email address first: an invite "
-                            "names its sender by their verified address")
-    resource_id, email = body.get("resource_id"), str(body.get("email") or "").strip()
+    person, owner, email = _invite_sender(request, db, body)
+    resource_id = body.get("resource_id")
     if not isinstance(resource_id, str) or not resource_id:
         raise HTTPException(status_code=400, detail="resource_id is required")
-    # The target is the canonical form: a claimant's stored address is canonical, so an invite to
-    # `x@d.com.` or `x@BÜCHER.de` would otherwise name a digest no account could ever match.
-    try:
-        email = canonical_email(email)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="email is the invitee's address")
-    if len(email) > 254:
-        raise HTTPException(status_code=400, detail="email is the invitee's address")
     actions = _actions(body.get("actions"))
     # The name the owner typed or confirmed for what they share (review 14): echoed in the answer
     # and named in the mail, so the owner sees what Origin will invite to, not what Mantle said.
@@ -514,11 +438,6 @@ async def make_invite(request: Request, body: dict = Body(...), db: Session = De
     if not _may_share(db, person, resource_id):
         raise HTTPException(status_code=403, detail="you hold neither Share nor Admin on this")
     _confirmed_preview(db, resource_id, body)
-    if registration_paused() and db_persons.get_by_email(db, email) is None:
-        raise HTTPException(status_code=409, detail="new accounts are paused, and this address "
-                            "has none: the invite could not be claimed")
-    if not email_service.is_configured():
-        raise HTTPException(status_code=503, detail="Origin has no mail configured to send it")
     token = _secrets.token_urlsafe(32)
     entry = {"kind": "grant", "grant_id": f"inv-{_uuid.uuid4()}",
              "grantee_id": hashlib.sha256(token.encode()).hexdigest(), "grantee_type": "invite",
@@ -542,6 +461,85 @@ async def make_invite(request: Request, body: dict = Body(...), db: Session = De
             "actions": actions, "expires_at": entry["expires_at"], "email": email}
 
 
+def _invite_sender(request: Request, db: Session, body: dict):
+    """The person sending an invite, their account, and the invitee's address in its canonical
+    form, once the invite could be mailed and claimed: the sender's address is verified (the mail
+    names them by it), Origin has mail, and the address could take an account."""
+    import uuid as _uuid
+
+    from origin.db import persons as db_persons
+    from origin.models.person import Person
+    from origin.services import email_service
+    from origin.services.email_address import canonical_email
+    from origin.services.person_service import registration_paused
+
+    person = _person(request, db)
+    owner = db.get(Person, _uuid.UUID(person)) if _is_uuid(person) else None
+    if owner is None or not owner.email_verified or "@" not in (owner.email or ""):
+        raise HTTPException(status_code=403, detail="verify your email address first: an invite "
+                            "names its sender by their verified address")
+    # The target is the canonical form: a claimant's stored address is canonical, so an invite to
+    # `x@d.com.` or `x@BÜCHER.de` would otherwise name a digest no account could ever match.
+    try:
+        email = canonical_email(str(body.get("email") or "").strip())
+    except ValueError:
+        raise HTTPException(status_code=400, detail="email is the invitee's address")
+    if len(email) > 254:
+        raise HTTPException(status_code=400, detail="email is the invitee's address")
+    if registration_paused() and db_persons.get_by_email(db, email) is None:
+        raise HTTPException(status_code=409, detail="new accounts are paused, and this address "
+                            "has none: the invite could not be claimed")
+    if not email_service.is_configured():
+        raise HTTPException(status_code=503, detail="Origin has no mail configured to send it")
+    return person, owner, email
+
+
+@authority_session_router.post("/invite-target")
+def invite_target(request: Request, body: dict = Body(...), db: Session = Depends(get_db)):
+    """An invite's target as the ledger carries it, for an invite made at Mantle (review 19): the
+    digest of the invitee's canonical address, so the address never reaches Mantle. Refused as
+    `/invites` would refuse the invite, before anything is made."""
+    from origin.services import authority_ledger
+    _person_id, _owner, email = _invite_sender(request, db, body)
+    return {"kind": "email", "digest": authority_ledger.target_digest("email", email),
+            "email": email}
+
+
+@authority_session_router.post("/invites/{invite_id}/mail")
+async def mail_invite(invite_id: str, request: Request, body: dict = Body(...),
+                      db: Session = Depends(get_db)):
+    """Mail an invite made at Mantle on the person's proof (review 19): Origin co-signed it, so it
+    holds it. Mailed only by the person who made it, with its own claim token and the address its
+    target names; the address is kept while the invite is pending, as `/invites` keeps it. A mail
+    that fails is answered 502, and the sender revokes the invite at Mantle."""
+    import hashlib
+
+    from origin import config
+    from origin.models.authority_ledger import InviteAddress
+    from origin.services import authority_ledger, email_service
+
+    person, owner, email = _invite_sender(request, db, body)
+    inv = _live_invite(db, invite_id)
+    if str(inv.created_by or "") != person:
+        raise HTTPException(status_code=404, detail="no live invite with this id that you made")
+    token = body.get("token")
+    if not isinstance(token, str) or hashlib.sha256(token.encode()).hexdigest() != inv.grantee_id:
+        raise HTTPException(status_code=403, detail="the token is not this invite's")
+    if inv.target_kind != "email" or (
+            authority_ledger.target_digest("email", email) != inv.target_digest):
+        raise HTTPException(status_code=403, detail="the address is not the one this invite names")
+    name = " ".join(str(body.get("resource_name") or "").split())[:120] or "a shared item"
+    link = f"{(config.APP_URI or config.ORIGIN_URI).rstrip('/')}/invite/{token}"
+    if not await email_service.send_invite(email, _display_name(db, person), name, link,
+                                           from_email=owner.email):
+        raise HTTPException(status_code=502, detail="the invite could not be mailed: revoke it")
+    if db.get(InviteAddress, invite_id) is None:
+        db.add(InviteAddress(grant_id=invite_id, email=email))
+        db.commit()
+    return {"invite_id": invite_id, "resource_id": inv.resource_id, "resource_name": name,
+            "email": email}
+
+
 def _is_uuid(value: str) -> bool:
     import uuid as _uuid
     try:
@@ -549,26 +547,6 @@ def _is_uuid(value: str) -> bool:
         return True
     except ValueError:
         return False
-
-
-def _record_read_id(invite_id: str) -> str:
-    """The grant that lets an invite's invitee read the artifact recording it (FR-004)."""
-    return f"invread-{invite_id}"
-
-
-def _retire_record_read(db: Session, person: str, invite_id: str) -> None:
-    """The invitee's read of the invite's record, revoked once the invite is taken, declined or
-    revoked: the Inbox shows only invites still waiting. Revoked by the invitee (their own grant)
-    or the inviter (admin on the record); anyone else leaves it for them."""
-    from origin.models.authority_ledger import AuthorityGrant
-    from origin.services import authority_ledger
-    row = db.get(AuthorityGrant, _record_read_id(invite_id))
-    if row is None or row.state != "active":
-        return
-    try:
-        authority_ledger.session_entry(db, person, _entry_from(row, state="revoked"))
-    except authority_ledger.EntryRefused as exc:
-        logger.info("record read for %s left in place: %s", invite_id, exc)
 
 
 @authority_session_router.post("/invites/{invite_id}/record")
@@ -595,7 +573,7 @@ def record_invite(invite_id: str, request: Request, body: dict = Body(...),
                             "try again shortly")
     if not _may_share(db, person, artifact_id):
         raise HTTPException(status_code=403, detail="you hold neither Share nor Admin on this")
-    held = db.get(AuthorityGrant, _record_read_id(invite_id))
+    held = db.get(AuthorityGrant, invite_settle.record_read_id(invite_id))
     if held is not None:
         if held.resource_id != artifact_id:
             raise HTTPException(status_code=409, detail="this invite is recorded already")
@@ -603,7 +581,7 @@ def record_invite(invite_id: str, request: Request, body: dict = Body(...),
     sent = db.get(InviteAddress, inv.grant_id) if inv.target_kind == "email" else None
     who = db_persons.get_by_email(db, sent.email) if sent is not None else None
     if who is not None and who.email_verified and str(who.id) != person:
-        _append(db, person, {"kind": "grant", "grant_id": _record_read_id(invite_id),
+        _append(db, person, {"kind": "grant", "grant_id": invite_settle.record_read_id(invite_id),
                              "grantee_id": str(who.id), "grantee_type": "user",
                              "resource_id": artifact_id, "actions": ["read"], "effect": "allow",
                              "state": "active", "expires_at": inv.expires_at, "target": None,
@@ -626,7 +604,7 @@ def invite_context(request: Request, body: dict = Body(...), db: Session = Depen
         claims = db.query(AuthorityGrant).filter(AuthorityGrant.claimed_from == inv.grant_id)
         if claims.filter(AuthorityGrant.grantee_id == str(person)).count():
             state = "accepted"
-        elif not _pending(inv, claims.count()):
+        elif not invite_settle.pending(inv, claims.count()):
             state = "spent"
     return {"invite_id": v["grant_id"], "resource_id": v["resource_id"],
             "actions": v["actions"], "expires_at": v["expires_at"], "state": state,
@@ -720,8 +698,6 @@ def accept_invite(invite_id: str, request: Request, db: Session = Depends(get_db
              "state": "active", "expires_at": inv.expires_at, "target": None, "max_claims": None}
     receipt = _append(db, str(person), entry,
                       {"invite_id": inv.grant_id, "session": authority_ledger.SESSION_TARGETED})
-    _retire_record_read(db, str(person), inv.grant_id)
-    _forget_addresses(db, inv.grant_id)
     return {**receipt, "resource_id": inv.resource_id, "grant_id": entry["grant_id"]}
 
 
@@ -734,8 +710,6 @@ def decline_invite(invite_id: str, request: Request, db: Session = Depends(get_d
     if not _for_me(db, person, inv):
         raise HTTPException(status_code=403, detail="this invite does not name you")
     receipt = _append(db, str(person), _entry_from(inv, state="retired"))
-    _retire_record_read(db, str(person), inv.grant_id)
-    _forget_addresses(db, inv.grant_id)
     return receipt
 
 
@@ -766,8 +740,6 @@ def session_claim(request: Request, body: dict = Body(...), db: Session = Depend
     try:
         receipt = authority_ledger.session_entry(db, str(person), entry,
                                                  {"invite_id": inv.grant_id, "token": token})
-        _retire_record_read(db, str(person), inv.grant_id)
-        _forget_addresses(db, inv.grant_id)
         return {**receipt, "resource_id": inv.resource_id, "grant_id": entry["grant_id"]}
     except authority_ledger.EntryRefused as exc:
         logger.warning("invite claim refused for %s: %s", person, exc)

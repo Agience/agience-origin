@@ -155,6 +155,30 @@ def session_of(request: Request, db: Session) -> Optional[OriginSession]:
     return row
 
 
+def refusal(request: Request, db: Session) -> str:
+    """Why this request carries no live Origin session, for a log line: `no cookie`, `tossed
+    cookie`, `unknown`, `revoked`, `expired`, `idle`, or `live`. It names no cookie value, id or
+    person, and writes nothing."""
+    try:
+        raw = _raw(request)
+    except TossedCookie:
+        return "tossed cookie"
+    if not raw:
+        return "no cookie"
+    row = db.get(OriginSession, _digest(raw))
+    if row is None:
+        return "unknown"
+    if row.revoked_time is not None:
+        return "revoked"
+    now = _now()
+    if _aware(row.expires_time) <= now:
+        return "expired"
+    seen = _aware(row.last_seen_time or row.created_time)
+    if seen is not None and seen + timedelta(hours=idle_hours()) <= now:
+        return "idle"
+    return "live"
+
+
 def person_of(request: Request, db: Session) -> Optional[str]:
     row = session_of(request, db)
     return row.person_id if row is not None else None

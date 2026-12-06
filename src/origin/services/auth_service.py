@@ -158,6 +158,50 @@ def refuse_if_deactivated(person) -> None:
         raise HTTPException(status_code=403, detail=DEACTIVATED_DETAIL)
 
 
+#: The one answer an account the allow-list does not admit gets, from every route that would sign it
+#: in or refresh it.
+NOT_ADMITTED_DETAIL = "User not allowed"
+
+
+def is_admitted(person) -> bool:
+    """True when the allow-list (`is_person_allowed`) admits this account as it is configured now.
+
+    The account's address is checked first. A Google subject on `ALLOWED_GOOGLE_IDS` admits it too:
+    the subject is read from the account's linked `google` identities, through the session the
+    account was loaded in, and only when the address alone does not admit it.
+    """
+    email = getattr(person, "email", None) or ""
+    if is_person_allowed(None, email):
+        return True
+    if not (getattr(config, "ALLOWED_GOOGLE_IDS", None) or []):
+        return False
+    from sqlalchemy.orm import object_session
+    from sqlalchemy.orm.exc import UnmappedInstanceError
+
+    try:
+        session = object_session(person)
+    except UnmappedInstanceError:
+        session = None
+    if session is None:
+        return False
+    from origin.db import person_identities
+
+    return any(
+        ident.method == "oidc" and ident.provider == "google"
+        and is_person_allowed(ident.subject, email)
+        for ident in person_identities.list_for_person(session, person.id)
+    )
+
+
+def refuse_if_not_admitted(person) -> None:
+    """403 for an account the allow-list does not admit now. Called by `person_token_claims` and
+    the refresh grant, so an account made before the allow-list narrowed gets no token by any sign-in
+    route and refreshes none, and before that by the routes that would otherwise mint an
+    authorization code first."""
+    if not is_admitted(person):
+        raise HTTPException(status_code=403, detail=NOT_ADMITTED_DETAIL)
+
+
 def person_token_claims(person, *, client_id: str, roles: Optional[list[str]] = None) -> dict:
     """The claims of an access token that names a person, for every route that signs one in.
 
@@ -170,6 +214,7 @@ def person_token_claims(person, *, client_id: str, roles: Optional[list[str]] = 
     it and the refresh grant derives it.
     """
     refuse_if_deactivated(person)
+    refuse_if_not_admitted(person)
     claims = {
         "sub": str(person.id),
         "email": person.email or "",
@@ -665,11 +710,14 @@ def hash_api_key(api_key: str) -> str:
 def issue_nonce(key_id: str, artifact_id: str, secret: str) -> Tuple[str, datetime]:
     if not secret:
         raise ValueError("no inbound nonce secret was supplied")
-    ts = str(int(time.time()))
-    payload = f"{ts}:{artifact_id}:{key_id}"
+    ts = int(time.time())
+    # The stamp is the issue time and a random part, so two challenges issued in the same second
+    # differ: the resource server spends each challenge once.
+    stamp = f"{ts}.{secrets.token_hex(8)}"
+    payload = f"{stamp}:{artifact_id}:{key_id}"
     sig = hmac.new(secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
     token = base64.urlsafe_b64encode(f"{payload}:{sig}".encode("utf-8")).decode("utf-8")
-    return token, datetime.fromtimestamp(int(ts) + NONCE_TTL_SECONDS, tz=timezone.utc)
+    return token, datetime.fromtimestamp(ts + NONCE_TTL_SECONDS, tz=timezone.utc)
 
 
 # ---------------------------------------------------------------------------

@@ -26,9 +26,15 @@ ROUTE = "/auth/me/authority/entries"
 REFUSAL = "made in the person's Origin session"
 
 
+#: Each person's access token by their id: the token Mantle sends a proved grant on.
+_TOKENS: dict = {}
+
+
 @pytest.fixture
 def people(custody_client):
-    return {n: af.person(n, email=f"{n}@team.test") for n in ("alice", "bob", "mal")}
+    got = {n: af.person(n, email=f"{n}@team.test") for n in ("alice", "bob", "mal")}
+    _TOKENS.update({pid: token for pid, token in got.values()})
+    return got
 
 
 def _direct(c, credential, entry, **kw):
@@ -41,12 +47,14 @@ def _own(c, person, cid="W", batch="own"):
     af.ok(_direct(c, person[1], af.grant(f"g-{cid}-own", person[0], cid, ALL), batch=batch))
 
 
-GRANTS = "/auth/me/authority/grants"
+PROOF = "/auth/me/authority/grant-proof"
 
 
 def _session(c, person_id, entry, *, origin=None, header=True):
-    """The person makes `entry` in their Origin session: a grant or deny through the grants route
-    (Origin mints its id, review 13), anything else through the generic route."""
+    """The person makes `entry` in their Origin session: a grant or deny is proved there (the
+    proof names the preview the owner confirmed, review 15) and sent by Mantle on the person's
+    token with that proof, as the sharing dialog makes one; anything else goes through the
+    generic route."""
     from origin import config
     oc.origin_page_session(c, person_id)
     headers = {"Origin": origin or config.APP_URI or config.ORIGIN_URI}
@@ -56,12 +64,13 @@ def _session(c, person_id, entry, *, origin=None, header=True):
         # The preview the owner confirmed, which a make names (review 15).
         seen = c.post("/auth/me/authority/preview", json={"resource_id": entry["resource_id"]},
                       headers=headers)
-        return c.post(GRANTS, json={"resource_id": entry["resource_id"],
-                                    "grantee_id": entry["grantee_id"],
-                                    "actions": entry["actions"], "effect": entry["effect"],
-                                    "expires_at": entry["expires_at"],
-                                    "preview": seen.json().get("preview")
-                                    if seen.status_code == 200 else None}, headers=headers)
+        proved = c.post(PROOF, json={"entry": entry,
+                                     "preview": seen.json().get("preview")
+                                     if seen.status_code == 200 else None}, headers=headers)
+        if proved.status_code != 200:
+            return proved
+        return af.submit(c, _TOKENS[person_id], entry, via_session=False,
+                         proof={"person": proved.json()["proof"]})
     return c.post(ROUTE, json={"entry": entry}, headers=headers)
 
 
@@ -144,7 +153,7 @@ def test_the_person_grants_in_their_origin_session(custody_client, people):
     _own(c, alice)
     r = _session(c, alice[0], af.grant("g-bw", bob[0], "W", ["read"]))
     assert r.status_code == 200, r.text
-    assert r.json()["outcome"] == "appended" and r.json()["grant_id"] in _rows()
+    assert r.json()["outcome"] == "appended" and "g-bw" in _rows()
 
 
 def test_the_session_route_keeps_the_ledger_s_rules(custody_client, people):
@@ -166,7 +175,7 @@ def test_the_session_route_needs_its_header_and_the_web_app_s_origin(custody_cli
                     origin="https://evil.test").status_code == 403
     c.cookies.clear()
     from origin import config
-    r = c.post(GRANTS, json={"resource_id": "W", "grantee_id": bob[0], "actions": ["read"]},
+    r = c.post(PROOF, json={"entry": af.grant("g-3", bob[0], "W", ["read"])},
                headers={"X-Origin-Session": "1", "Origin": config.APP_URI or config.ORIGIN_URI})
     assert r.status_code == 401
     assert _rows() == before
@@ -213,7 +222,8 @@ def test_the_feed_carries_each_entry_s_signature_and_its_key(custody_client, peo
     c = custody_client
     alice, bob = people["alice"], people["bob"]
     _own(c, alice)
-    gid = af.ok(_session(c, alice[0], af.grant("g-bw", bob[0], "W", ["read"])))["grant_id"]
+    af.ok(_session(c, alice[0], af.grant("g-bw", bob[0], "W", ["read"])))
+    gid = "g-bw"
     tok = _shares._token("GET", "-", htu="/internal/authority/feed")
     r = c.get("/internal/authority/feed", params={"after": 0},
               headers={"Authorization": f"Bearer {tok}"})

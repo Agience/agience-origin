@@ -1,11 +1,12 @@
 """A pending email invite shows whom it went to, and when, to the people who may share the item
-(BUG-069; John, 2026-11-14: store it at Origin, owner-only). A member is named by display name,
-else verified address (BUG-078).
+(BUG-069; John, 2026-11-14: store it at Origin, owner-only), and only to an admin of it: someone who
+may share but not administer sees the invite and its claims, never the address (B-5087). A member is
+named by display name, else verified address (BUG-078).
 
 The ledger keeps only an invited address's digest. Origin's own `invite_addresses` row holds the
 address and the sent time; it is never a ledger entry, so Mantle's feed never carries it. It is
 listed only by `GET /auth/me/authority/grants`, which answers only someone who may share the item,
-and only while the invite is pending; once the invite is claimed, declined, revoked or expired the
+gives the address only to an admin of it, and only while the invite is pending; once the invite is claimed, declined, revoked or expired the
 row is deleted.
 """
 from __future__ import annotations
@@ -43,6 +44,26 @@ def test_a_pending_invite_lists_its_address_and_sent_time(custody_client, mailed
     assert g["sent_at"]
 
 
+def test_someone_who_may_share_but_not_administer_sees_the_invite_and_no_address(custody_client, mailed):
+    from origin.tests import authority_fixtures as af
+    c = custody_client
+    ann, tok = af.person("Ann Lee", email="ann@team.test", verified=True)
+    af.ok(af.submit(c, tok, af.root("W"), batch="own", via_session=False))
+    af.ok(af.submit(c, tok, af.grant("g-W-own", ann, "W", base.ALL), batch="own", via_session=False))
+    sam, _ = af.person("Sam Roe", email="sam@team.test", verified=True)
+    af.ok(af.session_submit(c, ann, af.grant("g-W-sam", sam, "W", ("read", "share"))))
+    inv = _invite(c, ann, email="new.person@team.test")
+    _as(c, sam)
+    r = c.get("/auth/me/authority/grants", params={"resource_id": "W"}, headers=_hdr())
+    assert r.status_code == 200, r.text
+    rows = {g["grant_id"]: g for g in r.json()["grants"]}
+    assert "invited_address" not in rows[inv] and "sent_at" not in rows[inv]
+    assert rows[inv]["claims"] == 0
+    assert rows["g-W-own"]["grantee_name"] == "Ann Lee"
+    assert "new.person@team.test" not in r.text
+    assert _listed(c, ann, inv)["invited_address"] == "new.person@team.test"
+
+
 def test_the_address_is_not_in_the_ledger_entry(custody_client, mailed):
     from origin.db.session import SessionLocal
     from origin.models.authority_ledger import AuthorityEntry
@@ -71,9 +92,15 @@ def test_a_revoked_invite_forgets_its_address(custody_client, mailed):
     ann = _owner(c)
     inv = _invite(c, ann)
     assert _stored(inv) == "bob@team.test"
-    _as(c, ann)
-    r = c.post(f"/auth/me/authority/grants/{inv}/revoke", headers=_hdr())
-    assert r.status_code == 200, r.text
+    # Revoked as the owner's entry, as Mantle sends it on their proof: the ledger settles every
+    # entry that ends an invite, whatever path brought it.
+    from origin.db.session import SessionLocal
+    from origin.models.authority_ledger import AuthorityGrant
+    from origin.routers.authority_session_router import _entry_from
+    from origin.tests import authority_fixtures as af
+    with SessionLocal() as db:
+        gone = _entry_from(db.get(AuthorityGrant, inv), state="revoked")
+    af.ok(af.session_submit(c, ann, gone))
     assert _stored(inv) is None
     assert "invited_address" not in _listed(c, ann, inv)
 

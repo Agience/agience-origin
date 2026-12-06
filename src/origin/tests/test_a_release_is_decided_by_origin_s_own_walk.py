@@ -189,3 +189,22 @@ def test_a_background_delegation_is_minted_for_a_collection_key_it_knows(custody
     own = _shares.own_credential("ck:C")
     assert af.release(custody_client, "ck:C", own).status_code == 200
     assert af.release(custody_client, "ck:C3", own).status_code == 403
+
+
+def test_a_deny_through_a_conducting_link_refuses_a_key_the_creation_parent_would_open(
+        custody_client, world):
+    """The one deny rule (B-4971, as Mantle's diamond resolver has it): a deny reaches down every
+    edge that conducts its action, a link as well as a creation edge, and beats every allow. Erin
+    reads `W`, the creation parent of `C`, and is denied `read` on `L`, which links to `C` with an
+    edge that conducts it. `C`'s key does not open for her; `C3`, which `L` does not reach, does."""
+    c, alice = custody_client, _tok(world, "alice")
+    erin = af.person("erin")
+    af.ok(af.submit(c, alice, af.edge("W", "L")))
+    af.ok(af.submit(c, alice, af.grant("g-aL", world["alice"][0], "L",
+                                       ["read", "share", "admin", "create", "add"])))
+    af.ok(af.submit(c, alice, af.edge("L", "C", origin=False)))
+    af.ok(af.submit(c, alice, af.grant("g-ew", erin[0], "W")))
+    af.ok(af.submit(c, alice, af.grant("g-el", erin[0], "L", effect="deny")))
+    r = af.release(c, "ck:C", erin[1])
+    assert r.status_code == 403 and "deny" in r.json()["detail"], r.text
+    assert af.release(c, "ck:C3", erin[1]).status_code == 200

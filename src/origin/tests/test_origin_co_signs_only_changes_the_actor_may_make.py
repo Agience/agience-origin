@@ -476,6 +476,66 @@ def test_a_bootstrapped_resource_opens_no_creator_s_base_case(custody_client, wo
                      ).status_code == 403
 
 
+def _bootstrap_batch(c, credential, entries, *, digest=""):
+    from origin.services.authority_ledger import entries_digest
+
+    tok = _shares._token("POST", "-", htu="/internal/authority/entries/bootstrap",
+                         body_sha256=digest or entries_digest(entries), bootstrap=True)
+    return c.post("/internal/authority/entries/bootstrap", json={"entries": entries},
+                  headers={"Authorization": f"Bearer {tok}", "X-Acting-Credential": credential})
+
+
+def test_a_bootstrap_call_appends_many_entries_in_order(custody_client, world, monkeypatch):
+    """One call carries many bootstrap entries: each is appended in order, chained one after the
+    other, and a malformed one is answered refused while the rest go on."""
+    op = af.operator(monkeypatch)
+    boot = af.open_bootstrap(custody_client, op, ids=["B1", "B2", "g-b1", "g-b2"])
+    before = _count()
+    entries = [af.root("B1"), af.grant("g-b1", world["bob"][0], "B1"),
+               {"kind": "grant", "grant_id": "g-bad"}, af.root("B2"),
+               af.grant("g-b2", world["carol"][0], "B2")]
+    r = _bootstrap_batch(custody_client, boot, entries)
+    assert r.status_code == 200, r.text
+    receipts = r.json()["receipts"]
+    assert [x["outcome"] for x in receipts] == ["appended", "appended", "refused", "appended",
+                                                "appended"]
+    assert receipts[2]["status"] == 400
+    assert [x["seq"] for x in receipts if x["outcome"] == "appended"] == [
+        before + 1, before + 2, before + 3, before + 4]
+    assert receipts[1]["prev_hash"] == receipts[0]["entry_hash"]
+    assert _grant_row("g-b2").created_by == "" and _count() == before + 4
+    again = _bootstrap_batch(custody_client, boot, entries[:2]).json()["receipts"]
+    assert [x["outcome"] for x in again] == ["unchanged", "unchanged"]
+    assert [x["seq"] for x in again] == [before + 1, before + 2] and _count() == before + 4
+
+
+def test_a_bootstrap_call_ends_at_a_refusal_that_is_not_a_malformed_entry(custody_client, world,
+                                                                         monkeypatch):
+    op = af.operator(monkeypatch)
+    boot = af.open_bootstrap(custody_client, op, ids=["C1", "C2"])
+    before = _count()
+    r = _bootstrap_batch(custody_client, boot, [af.root("C1"), af.root("Unlisted"),
+                                                af.root("C2")])
+    receipts = r.json()["receipts"]
+    assert [x["outcome"] for x in receipts] == ["appended", "refused"]
+    assert receipts[1]["status"] == 403 and _count() == before + 1
+
+
+def test_a_bootstrap_call_needs_its_token_bound_to_the_list_and_the_bootstrap_credential(
+        custody_client, world, monkeypatch):
+    op = af.operator(monkeypatch)
+    entries = [af.root("D1")]
+    before = _count()
+    assert _bootstrap_batch(custody_client, op, entries).status_code == 403
+    assert _bootstrap_batch(custody_client, world["alice"][1], entries).status_code == 403
+    boot = af.open_bootstrap(custody_client, op, ids=["D1", "D2"])
+    assert _bootstrap_batch(custody_client, boot, entries,
+                            digest=__import__("hashlib").sha256(b"x").hexdigest()
+                            ).status_code == 401
+    assert _bootstrap_batch(custody_client, boot, []).status_code == 400
+    assert _count() == before
+
+
 # -- verification ----------------------------------------------------------------------------------
 
 def _verify(c, op):

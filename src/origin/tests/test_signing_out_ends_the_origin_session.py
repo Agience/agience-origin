@@ -69,3 +69,30 @@ def test_sign_out_ends_the_session_it_carries(custody_client, people):
         db.commit()
     assert c.post("/auth/sign-out", data={"refresh_token": refresh}).status_code == 200
     assert c.post(f"{BASE}/mantle-token", json={}, headers=_hdr()).status_code == 401
+
+
+def test_a_refused_mint_logs_why_the_session_is_not_live(custody_client, people, caplog):
+    """Each 401 names its case (B-6247): the rc.2 passes got minutes of refused mints, and Origin
+    logged nothing that told a dropped cookie from an ended session."""
+    import logging
+    from origin.services import origin_session
+    c = custody_client
+    alice = people["alice"]
+    _own(c, alice)
+    _as(c, alice[0])
+    raw = _session_cookie(c)
+    assert c.get("/logout").status_code == 200
+
+    def logged(cookie):
+        c.cookies.clear()
+        if cookie:
+            c.cookies.set(origin_session.cookie_name(), cookie)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="origin.routers.authority_session_router"):
+            assert c.post(f"{BASE}/mantle-token", json={}, headers=_hdr()).status_code == 401
+        return [r.getMessage() for r in caplog.records if "refused 401" in r.getMessage()]
+
+    assert logged(raw) == ["authority /auth/me/authority/mantle-token refused 401: Origin session revoked"]
+    assert logged(None) == ["authority /auth/me/authority/mantle-token refused 401: Origin session no cookie"]
+    assert logged("not-a-session") == ["authority /auth/me/authority/mantle-token refused 401: Origin session unknown"]
+    assert all(raw not in m for m in logged(raw))

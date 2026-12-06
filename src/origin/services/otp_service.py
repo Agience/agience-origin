@@ -277,9 +277,3 @@ async def verify_otp(db: Session, email: str, code: str) -> Optional[str]:
     db.commit()
     logger.info("OTP verified for address %s", tag)
     return str(person.id)
-
-
-def cleanup_expired(db: Session) -> int:
-    count = db_otp.delete_expired(db)
-    db.commit()
-    return count

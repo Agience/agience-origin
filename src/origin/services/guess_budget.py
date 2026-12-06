@@ -184,10 +184,16 @@ def _key(identifier: str) -> str:
     The *submitted* identifier, normalized, and never a resolved person id — which is the whole of
     the anti-enumeration property. Counting against an account would mean an identifier naming no
     account could never be throttled, and "this one throttles, that one does not" is an account
-    oracle built out of the rate limiter. Lower-cased so `Alice` and `alice` are one budget; email
-    lookup already lower-cases, and usernames are not worth a second budget per capitalization.
+    oracle built out of the rate limiter. An address is keyed by the form the account lookup uses
+    (`email_address.lookup_email`), so every spelling that names one stored address (a trailing
+    dot, a Unicode domain, case) spends one budget. A username is lower-cased, so `Alice` and
+    `alice` are one budget: usernames are not worth a second budget per capitalization.
     """
-    return (identifier or "").strip().lower()
+    raw = (identifier or "").strip()
+    if "@" in raw:
+        from origin.services.email_address import lookup_email
+        return lookup_email(raw)
+    return raw.lower()
 
 
 def _live(stamps: list[datetime], now: datetime, window: timedelta) -> list[datetime]:

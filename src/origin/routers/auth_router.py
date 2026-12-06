@@ -10,6 +10,7 @@ Passkey and OTP sign-in live in their own routers (`passkey_router`, `otp_router
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import html as _html
 import ipaddress
@@ -61,14 +62,17 @@ from origin.services.auth_service import (
     is_registration_redirect_allowed,
     person_token_claims,
     refuse_if_deactivated,
+    refuse_if_not_admitted,
     run_kdf,
     verify_password,
 )
 from origin.services.auth_service import log_tag as _log_tag
 from origin.services.auth_verifier import verify_token
 from origin.services.dependencies import AuthContext, get_auth, get_person, kdf_admission
+from origin.services import identity_mode
 from origin.services.oidc_providers import REGISTERED_PROVIDERS, oauth
 from origin.services.platform_settings_service import settings as platform_settings
+from origin.services import password_policy
 
 logger = logging.getLogger(__name__)
 auth_router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -78,6 +82,8 @@ internal_router = APIRouter(prefix="/internal", tags=["Internal"], include_in_sc
 #: Admission for every route that spends a key derivation (`dependencies.kdf_admission`), released
 #: when the endpoint returns rather than after the response and its background tasks.
 _KDF_ADMISSION = [Depends(kdf_admission, scope="function")]
+# 404 before anything else runs while password auth is off.
+_PASSWORD_ON = [Depends(password_policy.password_auth_on)]
 
 
 # ---------------------------------------------------------------------------
@@ -1235,14 +1241,29 @@ _AUTH_CACHE_MAX_ITEMS = 5000
 _B64URL_RE = re.compile(r"[A-Za-z0-9_-]{43}")
 
 
+def _expired(entry: dict, ttl: timedelta, now: Optional[datetime] = None) -> bool:
+    """Whether a started sign-in or a minted code is older than *ttl*: the one age check every
+    read of `pkce_challenges` and `authorization_codes` makes, so an entry expires when it is
+    read, not only when a sweep runs. An entry with no timestamp is expired."""
+    stamp = entry.get("timestamp") if isinstance(entry, dict) else None
+    if not isinstance(stamp, datetime):
+        return True
+    return (now or datetime.now(timezone.utc)) - stamp > ttl
+
+
+def _started_sign_in(oauth_state: Optional[str]) -> Optional[dict]:
+    """The started sign-in *oauth_state* names, or None when there is none or it is older than
+    `_AUTH_CACHE_TTL`; an expired one is dropped as it is read."""
+    entry = pkce_challenges.get(oauth_state) if oauth_state else None
+    if entry is not None and _expired(entry, _AUTH_CACHE_TTL):
+        pkce_challenges.pop(oauth_state, None)
+        return None
+    return entry
+
+
 def _prune_auth_cache(now: datetime) -> None:
     for cache, ttl in ((pkce_challenges, _AUTH_CACHE_TTL), (authorization_codes, _CODE_TTL)):
-        cutoff = now - ttl
-        expired = [
-            k
-            for k, v in cache.items()
-            if isinstance(v, dict) and v.get("timestamp") and v["timestamp"] < cutoff
-        ]
+        expired = [k for k, v in cache.items() if _expired(v, ttl, now)]
         for k in expired:
             cache.pop(k, None)
         while len(cache) > _AUTH_CACHE_MAX_ITEMS:
@@ -1431,7 +1452,7 @@ def _render_local_login(
         # the same rule the rest of this function follows, that a disabled method is omitted
         # rather than shown and then refused.
         reg_block = _REGISTER_BLOCK.replace(
-            "__MINLEN__", str(platform_settings.get_int("auth.password.min_length", 12))
+            "__MINLEN__", str(password_policy.min_length())
         )
     else:
         block = ""
@@ -1453,9 +1474,12 @@ def _local_methods() -> tuple[bool, bool]:
 
     Measured here and passed down, never re-derived inside the template: two readings of "is OTP
     available?" is how a page comes to render a form the endpoint behind it does not accept.
+    Both are off while an upstream identity provider signs people in (`identity_mode`).
     """
+    if not identity_mode.local_sign_in():
+        return (False, False)
     return (
-        platform_settings.get_bool("auth.password.enabled", True),
+        password_policy.enabled(),
         email_service.is_configured(),
     )
 
@@ -1463,7 +1487,7 @@ def _local_methods() -> tuple[bool, bool]:
 def _pop_local_auth_request(oauth_state: str) -> dict:
     """The pending request for a local sign-in, or a 400. Read (not popped) on `request` because the
     person may need a second code; the caller pops only once a code has actually verified."""
-    auth_request = pkce_challenges.get(oauth_state)
+    auth_request = _started_sign_in(oauth_state)
     if not auth_request or auth_request.get("provider") != _LOCAL_PROVIDER:
         raise HTTPException(status_code=400, detail="This sign-in has expired. Start again.")
     return auth_request
@@ -1556,19 +1580,13 @@ async def authorize_local_otp_verify(body: _LocalOTPVerify, db: Session = Depend
     if person is None:
         raise HTTPException(status_code=401, detail="User not found")
     refuse_if_deactivated(person)
-
-    from origin.services.auth_service import is_person_allowed
-
     # The same gate the federated path applies. Holding a valid OTP proves control of the mailbox,
-    # which is not the same question as being permitted to sign in here — skipping it would make the
-    # local path a way around an admission rule the Google path enforces.
-    if not is_person_allowed(None, person.email or ""):
-        raise HTTPException(status_code=403, detail="User not allowed")
+    # which is not the same question as being permitted to sign in here.
+    refuse_if_not_admitted(person)
 
-    # An OTP delivered to this address proves ownership — mirrors `/auth/otp/verify`, so an
-    # account whose address is unverified is not left blocked by the path it signed in through.
-    if not person.email_verified:
-        person.email_verified = True
+    # The code proves the mailbox, as on `/auth/otp/verify`: one helper confirms the address and
+    # drops a password nobody proved.
+    person_service.confirm_address_by_code(person)
 
     # The identity row must exist before `/token` looks for it.
     # `person_service.get_or_create_user_by_oidc_identity` resolves only by (provider, subject) and
@@ -1749,7 +1767,7 @@ class _LocalPasswordVerify(BaseModel):
     password: str
 
 
-@auth_router.post("/authorize/password", dependencies=_KDF_ADMISSION)
+@auth_router.post("/authorize/password", dependencies=_PASSWORD_ON + _KDF_ADMISSION)
 async def authorize_local_password(
     request: Request, body: _LocalPasswordVerify, db: Session = Depends(get_db)
 ):
@@ -1766,10 +1784,6 @@ async def authorize_local_password(
     """
     auth_request = _pop_local_auth_request(body.oauth_state)
 
-    # The same 404 `/auth/password/login` gives, needed here too: a disabled method reachable
-    # through a second URL is not disabled.
-    if not platform_settings.get_bool("auth.password.enabled", True):
-        raise HTTPException(status_code=404, detail="Password auth is disabled")
 
     identifier = (body.identifier or "").strip()
     password = body.password or ""
@@ -1826,12 +1840,9 @@ async def authorize_local_password(
             detail="Please verify your email to sign in. We've sent you a new verification link.",
         )
 
-    from origin.services.auth_service import is_person_allowed
-
     # The same admission gate the federated and OTP paths apply: holding the password proves who
     # you are, not that you are permitted here.
-    if not is_person_allowed(None, person.email or ""):
-        raise HTTPException(status_code=403, detail="User not allowed")
+    refuse_if_not_admitted(person)
 
     return _complete_local_signin(db, body.oauth_state, auth_request, person, ["pwd"])
 
@@ -1862,7 +1873,7 @@ _REGISTRATION_REFUSED = (
 )
 
 
-@auth_router.post("/authorize/register", dependencies=_KDF_ADMISSION)
+@auth_router.post("/authorize/register", dependencies=_PASSWORD_ON + _KDF_ADMISSION)
 async def authorize_local_register(
     request: Request,
     body: _LocalRegister,
@@ -1888,10 +1899,6 @@ async def authorize_local_register(
     _refuse_if_registration_paused()
     auth_request = _pop_local_auth_request(body.oauth_state)
 
-    # The same 404 `/auth/password/register` gives. A disabled method reachable through a second
-    # URL is not disabled.
-    if not platform_settings.get_bool("auth.password.enabled", True):
-        raise HTTPException(status_code=404, detail="Password auth is disabled")
 
     email = (body.email or "").strip().lower()
     password = body.password or ""
@@ -1906,11 +1913,7 @@ async def authorize_local_register(
         # FR-027: past the per-client or per-network cap, answered as a real sign-up is.
         logger.warning("sign-up over the per-client cap (authorize); nothing created or mailed")
         return {"verification_required": True, "email": email}
-    min_len = platform_settings.get_int("auth.password.min_length", 12)
-    if len(password) < min_len:
-        raise HTTPException(
-            status_code=400, detail=f"Password must be at least {min_len} characters"
-        )
+    password_policy.require_password_policy(password)
 
     verify_required = email_verification_required(email)
     password_hash = await run_kdf(hash_password, password)
@@ -1951,12 +1954,9 @@ async def authorize_local_register(
                                            request=request)
         return {"verification_required": True, "email": queued}
 
-    from origin.services.auth_service import is_person_allowed
-
     # The same admission gate the password, OTP and federated legs apply. Creating an account
     # proves an address, not that this authority admits its holder.
-    if not is_person_allowed(None, person.email or ""):
-        raise HTTPException(status_code=403, detail="User not allowed")
+    refuse_if_not_admitted(person)
 
     background_tasks.add_task(
         person_service.record_person_event,
@@ -1995,7 +1995,7 @@ async def authorize_federate(request: Request, oauth_state: str, provider: str):
 
     # An unregistered name is refused here as a 400. Reaching `oauth.create_client` it would fail
     # as a 500 — a server fault for a request that names something that does not exist.
-    if provider == _LOCAL_PROVIDER or provider not in REGISTERED_PROVIDERS:
+    if provider == _LOCAL_PROVIDER or provider not in identity_mode.offered_providers():
         raise HTTPException(status_code=400, detail=f"Unknown or unconfigured provider: {provider}")
 
     oauth_client = oauth.create_client(provider)
@@ -2272,7 +2272,8 @@ async def authorize(
     # so configuring an upstream IdP adds a sign-in door rather than replacing the others. A caller
     # that wants one specific provider still passes `?provider=google` and federates immediately.
     is_local = provider is None or provider == _LOCAL_PROVIDER
-    if not is_local and provider not in REGISTERED_PROVIDERS:
+    offered = identity_mode.offered_providers()
+    if not is_local and provider not in offered:
         raise HTTPException(
             status_code=400, detail=f"Unknown or unconfigured provider: {provider}"
         )
@@ -2282,7 +2283,7 @@ async def authorize(
         # A 400 only when there is genuinely nothing to render — a node with passwords and no mail
         # server has a working sign-in even though OTP is unavailable, so the check is "no method at
         # all," not "no email."
-        if not (password_ok or otp_ok or REGISTERED_PROVIDERS):
+        if not (password_ok or otp_ok or offered):
             raise HTTPException(
                 status_code=400,
                 detail="This server has no way to sign anyone in — configure an upstream identity "
@@ -2319,7 +2320,7 @@ async def authorize(
                 oauth_state,
                 providers=[
                     (name, meta.get("label", name))
-                    for name, meta in sorted(REGISTERED_PROVIDERS.items())
+                    for name, meta in sorted(offered.items())
                 ],
                 password=password_ok,
                 otp=otp_ok,
@@ -2357,13 +2358,55 @@ async def authorize(
 # ---------------------------------------------------------------------------
 # OAuth /callback
 # ---------------------------------------------------------------------------
+def federated_code_redirect(auth_request: dict, payload: dict, auth_time, oauth_state=None,
+                            response=None):
+    """Complete a federated sign-in: an authorization code carrying the provider's identity
+    (`payload`), for the client's redirect, and Origin's own session for a person Origin already
+    knows by that identity. `response` is the redirect to send (a `RedirectResponse` by default);
+    a link claim passes a JSON one."""
+    _prune_auth_cache(datetime.now(timezone.utc))
+    auth_code = generate_token(32)
+    authorization_codes[auth_code] = {
+        "user_info": dict(payload),
+        "client_id": auth_request["client_id"],
+        "redirect_uri": auth_request["redirect_uri"],
+        "scope": auth_request["scope"],
+        "code_challenge": auth_request.get("code_challenge"),
+        "code_challenge_method": auth_request.get("code_challenge_method"),
+        "timestamp": datetime.now(timezone.utc),
+        "auth_time": auth_time,
+    }
+    if auth_request.get("setup_operator_token"):
+        authorization_codes[auth_code]["setup_operator_token"] = auth_request["setup_operator_token"]
+
+    params = {"code": auth_code}
+    if auth_request.get("state"):
+        params["state"] = auth_request["state"]
+    if oauth_state:
+        # The sign-in this state began is spent: the code now carries it.
+        pkce_challenges.pop(oauth_state, None)
+    target = _with_query(auth_request['redirect_uri'], params)
+    if response is None:
+        response = RedirectResponse(url=target, status_code=status.HTTP_302_FOUND)
+    else:
+        response = response(target)
+    from origin.db.session import SessionLocal
+    from origin.services import origin_session
+    with SessionLocal() as sdb:
+        known = person_service.get_user_by_oidc_identity(sdb, payload["provider"], str(payload["sub"]))
+        if _starts_origin_session(auth_request, sdb):
+            origin_session.start(sdb, response,
+                                 str(known.id) if known is not None else None, ["fed"])
+    return response
+
+
 @auth_router.get("/callback")
 async def auth_callback(request: Request):
     try:
         oauth_state = request.query_params.get("state")
-        if not oauth_state or oauth_state not in pkce_challenges:
+        auth_request = _started_sign_in(oauth_state)
+        if auth_request is None:
             raise HTTPException(status_code=400, detail="Invalid or expired state parameter")
-        auth_request = pkce_challenges[oauth_state]
         provider = auth_request.get("provider") or "google"
 
         callback_iss = request.query_params.get("iss")
@@ -2405,61 +2448,46 @@ async def auth_callback(request: Request):
                 status_code=status.HTTP_302_FOUND,
             )
 
-        _prune_auth_cache(datetime.now(timezone.utc))
-        auth_code = generate_token(32)
-        authorization_codes[auth_code] = {
-            "user_info": {
-                "provider": provider,
-                "sub": user_info["sub"],
-                "email": email.lower(),
-                "name": name,
-                "picture": user_info.get("picture"),
-                # The provider's own claim, which decides whether this identity may join an
-                # account that already exists at this address. See `_extract_email_verified` for
-                # why an absent claim reads as false.
-                "email_verified": _extract_email_verified(user_info),
-            },
-            "client_id": auth_request["client_id"],
-            "redirect_uri": auth_request["redirect_uri"],
-            "scope": auth_request["scope"],
-            "code_challenge": auth_request.get("code_challenge"),
-            "code_challenge_method": auth_request.get("code_challenge_method"),
-            "timestamp": datetime.now(timezone.utc),
-            # When the provider says the person signed in (OIDC `auth_time`), for a
-            # re-authentication's freshness check; absent when it does not say.
-            "auth_time": (user_info.get("auth_time") if isinstance(user_info.get("auth_time"),
-                                                                   (int, float)) else None),
+        payload = {
+            "provider": provider,
+            "sub": user_info["sub"],
+            "email": email.lower(),
+            "name": name,
+            "picture": user_info.get("picture"),
+            # The provider's own claim, which decides whether this identity may join an
+            # account that already exists at this address. See `_extract_email_verified` for
+            # why an absent claim reads as false.
+            "email_verified": _extract_email_verified(user_info),
         }
-        if auth_request.get("setup_operator_token"):
-            authorization_codes[auth_code]["setup_operator_token"] = auth_request["setup_operator_token"]
-        _prune_auth_cache(datetime.now(timezone.utc))
-
-        params = {"code": auth_code}
-        if auth_request["state"]:
-            params["state"] = auth_request["state"]
-        # The sign-in this state began is spent: the code now carries it.
-        pkce_challenges.pop(oauth_state, None)
-        response = RedirectResponse(
-            url=_with_query(auth_request['redirect_uri'], params),
-            status_code=status.HTTP_302_FOUND,
-        )
-        # Origin's own session, for a person Origin already knows by this identity.
+        # When the provider says the person signed in (OIDC `auth_time`), for a
+        # re-authentication's freshness check; absent when it does not say.
+        auth_time = (user_info.get("auth_time") if isinstance(user_info.get("auth_time"),
+                                                              (int, float)) else None)
+        # A first sign-in through this provider, for a verified address an account already has:
+        # the person proves that account by one step-up before the identity joins it
+        # (`link_claims`), rather than being refused or joined by the address alone.
         from origin.db.session import SessionLocal
-        from origin.services import origin_session
+        from origin.services import link_claims
         with SessionLocal() as sdb:
-            known = person_service.get_user_by_oidc_identity(sdb, provider, str(user_info["sub"]))
-            if _starts_origin_session(auth_request, sdb):
-                origin_session.start(sdb, response,
-                                     str(known.id) if known is not None else None, ["fed"])
-        return response
+            claimed = link_claims.needed(sdb, provider, str(user_info["sub"]), payload["email"],
+                                         payload["email_verified"])
+        if claimed is not None:
+            cid = link_claims.begin(
+                claimed, provider=provider, subject=str(user_info["sub"]),
+                provider_label=REGISTERED_PROVIDERS.get(provider, {}).get("label", provider),
+                user_info={**payload, "auth_time": auth_time}, auth_request=auth_request)
+            pkce_challenges.pop(oauth_state, None)
+            return RedirectResponse(url=_with_query("/auth/link-claim", {"claim": cid}),
+                                    status_code=status.HTTP_302_FOUND)
+        return federated_code_redirect(auth_request, payload, auth_time, oauth_state)
 
     except HTTPException:
         raise
     except Exception as exc:
         logger.error("Authentication error: %s", exc)
         oauth_state = request.query_params.get("state")
-        if oauth_state and oauth_state in pkce_challenges:
-            auth_request = pkce_challenges[oauth_state]
+        auth_request = _started_sign_in(oauth_state)
+        if auth_request is not None:
             error_params = {"error": "server_error", "error_description": "Authentication failed"}
             if auth_request["state"]:
                 error_params["state"] = auth_request["state"]
@@ -2716,7 +2744,7 @@ async def _grant_authorization_code(
     # The exact URI the code was issued for (RFC 6749 §4.1.3), compared whole.
     if redirect_uri != auth_data["redirect_uri"]:
         raise HTTPException(status_code=400, detail="Invalid redirect_uri")
-    if datetime.now(timezone.utc) - auth_data["timestamp"] > _CODE_TTL:
+    if _expired(auth_data, _CODE_TTL):
         raise HTTPException(status_code=400, detail="Authorization code expired")
     _require_s256_verifier(auth_data, code_verifier)
 
@@ -2744,12 +2772,12 @@ async def _grant_authorization_code(
         # nobody has supplied. A 401 would send them to retry a sign-in that fails identically
         # forever; the message names the way out instead.
         db.rollback()
-        logger.warning("Identity link refused for %r: %s", info.get("email"), exc)
+        logger.warning("Identity link refused for address %s: %s", _log_tag(info.get("email") or ""), exc)
         raise HTTPException(status_code=409, detail=str(exc))
 
     if not user:
         raise HTTPException(status_code=500, detail="Failed to create or retrieve user")
-    logger.info("User authenticated: %s (%s)", user.email, user.id)
+    logger.info("User authenticated: %s (address %s)", user.id, _log_tag(user.email or ""))
 
     # Setup-operator one-shot promotion: when the wizard hands off via OAuth.
     setup_op_token = auth_data.get("setup_operator_token")
@@ -2773,7 +2801,8 @@ async def _grant_authorization_code(
                 ],
                 updated_by=str(user.id),
             )
-            logger.info("Setup token validated: promoted %s (%s) to platform operator", user.email, user.id)
+            logger.info("Setup token validated: promoted %s (address %s) to platform operator", user.id,
+                        _log_tag(user.email or ""))
 
     issuing_client_id = auth_data["client_id"]
     # Both branches below, the scoped third-party token included.
@@ -2874,7 +2903,8 @@ async def _grant_refresh_token(*, background_tasks: BackgroundTasks, refresh_tok
     user_data = {k: v for k, v in payload.items()
                  if k not in ("exp", "token_type", "iat", "jti", "fam")}
 
-    # A deactivated person's refresh tokens stop here, whichever client they were minted for.
+    # A deactivated person's refresh tokens stop here, whichever client they were minted for, and
+    # so does an account the allow-list no longer admits: refresh tokens live 30 days.
     if db is not None and payload.get("sub"):
         try:
             holder = person_service.get_user_by_id(db, str(payload["sub"]))
@@ -2885,6 +2915,7 @@ async def _grant_refresh_token(*, background_tasks: BackgroundTasks, refresh_tok
             db.commit()
         if holder is not None:
             refuse_if_deactivated(holder)
+            refuse_if_not_admitted(holder)
 
     # Re-derived from current platform state rather than replayed from what the refresh token was
     # minted with. Refresh tokens live 30 days: copying `roles` through would let a demoted operator
@@ -2920,6 +2951,13 @@ async def _grant_refresh_token(*, background_tasks: BackgroundTasks, refresh_tok
     )
 
 
+@functools.lru_cache(maxsize=1)
+def _no_client_secret_hash() -> bytes:
+    """A bcrypt hash no secret matches, at the cost a client secret is stored at
+    (`server_credentials_router`), so an unknown client costs what a known one does."""
+    return bcrypt.hashpw(secrets.token_bytes(32), bcrypt.gensalt())
+
+
 async def _grant_client_credentials(*, db: Session, client_id: str, client_secret: str):
     """OAuth client_credentials grant — exchanges a registered client secret for a 1-hour JWT.
 
@@ -2943,17 +2981,17 @@ async def _grant_client_credentials(*, db: Session, client_id: str, client_secre
     `principal_type == "service"` (`/internal/*`), and peers reject the type outright.
     """
     credential = db_server_credentials.get_by_client_id(db, client_id)
-    if not credential or not credential.is_active:
-        return JSONResponse(
-            status_code=401,
-            content={"error": "invalid_client", "error_description": "Unknown or inactive client_id"},
-        )
-    secret_hash = credential.secret_hash.encode()
+    known = bool(credential and credential.is_active)
+    # An unknown or inactive client spends the same derivation a wrong secret does, against a hash
+    # nothing matches, and gets the same answer: neither the time nor the text says which it was.
+    secret_hash = credential.secret_hash.encode() if known else _no_client_secret_hash()
     _release_db(db)
-    if not await run_kdf(bcrypt.checkpw, client_secret.encode(), secret_hash):
+    matched = await run_kdf(bcrypt.checkpw, client_secret.encode(), secret_hash)
+    if not (known and matched):
         return JSONResponse(
             status_code=401,
-            content={"error": "invalid_client", "error_description": "Invalid client_secret"},
+            content={"error": "invalid_client",
+                     "error_description": "Unknown client, or the secret does not match"},
         )
     db_server_credentials.update_last_used(db, credential.id)
     db.commit()
@@ -3287,21 +3325,17 @@ async def list_providers():
     providers = sorted(
         (
             {"name": name, "label": meta.get("label", name), "type": meta.get("type", "oidc")}
-            for name, meta in REGISTERED_PROVIDERS.items()
+            for name, meta in identity_mode.offered_providers().items()
         ),
         key=lambda p: p["label"],
     )
-    email_configured = False
-    try:
-        from origin.services.email_service import is_configured as _email_configured
-
-        email_configured = _email_configured()
-    except Exception:
-        email_configured = False
+    password_ok, otp_ok = _local_methods()
     return {
         "providers": providers,
-        "password": platform_settings.get_bool("auth.password.enabled", True),
-        "otp": email_configured,
+        "password": password_ok,
+        "otp": otp_ok,
+        # `origin`, or the provider that signs people in when Origin's own sign-in is off.
+        "identity_provider": identity_mode.external_provider() or identity_mode.ORIGIN,
         "app_uri": _app_uri(),
         "sso_return_uris": _sso_return_uris(),
     }
@@ -3423,16 +3457,13 @@ def _sso_return_uris() -> list[str]:
 # ---------------------------------------------------------------------------
 # Password login + register
 # ---------------------------------------------------------------------------
-@auth_router.post("/password/login", dependencies=_KDF_ADMISSION)
+@auth_router.post("/password/login", dependencies=_PASSWORD_ON + _KDF_ADMISSION)
 async def password_login(
     request: Request,
     background_tasks: BackgroundTasks,
     payload: PasswordLoginRequest,
     db: Session = Depends(get_db),
 ):
-    if not platform_settings.get_bool("auth.password.enabled", True):
-        raise HTTPException(status_code=404, detail="Password auth is disabled")
-
     identifier = (payload.identifier or "").strip()
     password = payload.password or ""
     if not identifier or not password:
@@ -3503,7 +3534,7 @@ async def signup_form():
                         headers={"Cache-Control": "no-store"})
 
 
-@auth_router.post("/password/register", dependencies=_KDF_ADMISSION)
+@auth_router.post("/password/register", dependencies=_PASSWORD_ON + _KDF_ADMISSION)
 async def password_register(
     request: Request,
     background_tasks: BackgroundTasks,
@@ -3511,9 +3542,6 @@ async def password_register(
     db: Session = Depends(get_db),
 ):
     _refuse_if_registration_paused()
-    if not platform_settings.get_bool("auth.password.enabled", True):
-        raise HTTPException(status_code=404, detail="Password auth is disabled")
-
     username = (payload.username or "").strip()
     email = (payload.email or "").strip().lower()
     password = payload.password or ""
@@ -3527,9 +3555,7 @@ async def password_register(
         raise HTTPException(status_code=400, detail="An email address is required")
     if not signup_guard.mailable_address(email):
         raise HTTPException(status_code=400, detail="Invalid email address")
-    min_len = platform_settings.get_int("auth.password.min_length", 12)
-    if len(password) < min_len:
-        raise HTTPException(status_code=400, detail=f"Password must be at least {min_len} characters")
+    password_policy.require_password_policy(password)
     if not signup_guard.form_is_real(payload.form_token, payload.website):
         # FR-027: answered as a real sign-up is, and nothing is created or mailed.
         logger.warning("sign-up form failed the bot check (password); nothing created or mailed")
@@ -3947,7 +3973,7 @@ async def _send_verification_email(
                        exc_info=True)
 
 
-@auth_router.post("/password/reset-request")
+@auth_router.post("/password/reset-request", dependencies=_PASSWORD_ON)
 async def password_reset_request(
     request: Request,
     background_tasks: BackgroundTasks,
@@ -3964,8 +3990,6 @@ async def password_reset_request(
     (`email_verify_confirm`) — sets its first password here: the link reaches only the mailbox the
     account was confirmed for. An unconfirmed account with no password gets nothing; confirming
     comes first."""
-    if not platform_settings.get_bool("auth.password.enabled", True):
-        raise HTTPException(status_code=404, detail="Password auth is disabled")
     if not email_service.is_configured():
         raise HTTPException(
             status_code=503,
@@ -4056,7 +4080,7 @@ async def password_reset_check(payload: PasswordResetCheckBody, db: Session = De
     return {"email": user.email or user.username or ""}
 
 
-@auth_router.post("/password/reset-confirm", dependencies=_KDF_ADMISSION)
+@auth_router.post("/password/reset-confirm", dependencies=_PASSWORD_ON + _KDF_ADMISSION)
 async def password_reset_confirm(
     payload: PasswordResetConfirmBody,
     db: Session = Depends(get_db),
@@ -4066,16 +4090,11 @@ async def password_reset_confirm(
     row for the account, and a link also stops working once the password changes any other way
     (`_pw_fingerprint`). A confirmed account with no password sets its first one this way; its
     fingerprint is that of no password, which setting one moves."""
-    if not platform_settings.get_bool("auth.password.enabled", True):
-        raise HTTPException(status_code=404, detail="Password auth is disabled")
-
     claims = _reset_claims(db, payload.token)
     if not claims:
         raise HTTPException(status_code=400, detail="Invalid or expired reset token")
 
-    min_len = platform_settings.get_int("auth.password.min_length", 12)
-    if len(payload.new_password or "") < min_len:
-        raise HTTPException(status_code=400, detail=f"Password must be at least {min_len} characters")
+    password_policy.require_password_policy(payload.new_password or "")
 
     # Single-use check: the token's fingerprint must still match the current hash.
     user = person_service.get_user_by_id(db, str(claims["sub"]))
@@ -4093,7 +4112,12 @@ async def password_reset_confirm(
         raise HTTPException(status_code=400, detail="Invalid or expired reset token")
     person_service.set_password(db, user_id, new_hash)
     db.query(PasswordReset).filter(PasswordReset.person_id == user.id).delete(synchronize_session=False)
+    # Whoever held a sign-in before the reset (the reason for many a reset) holds it no longer.
+    from origin.services import signout_notice
+    from origin.services.sign_ins import end_all_sign_ins
+    end_all_sign_ins(db, user_id)
     db.commit()
+    await signout_notice.send_now()          # the authority service hears of it at once
     return {"reset": True}
 
 
@@ -4153,8 +4177,8 @@ async def bootstrap_claim(body: BootstrapClaimRequest, db: Session = Depends(get
     if not secrets.compare_digest(presented_hash, manifest.bootstrap_token_hash):
         raise HTTPException(status_code=401, detail="Invalid bootstrap token")
 
-    if body.password and len(body.password) < 12:
-        raise HTTPException(status_code=422, detail="Password must be at least 12 characters")
+    if body.password:
+        password_policy.require_password_policy(body.password, status_code=422)
 
     try:
         op_email = require_canonical_email(body.email) if (body.email or "").strip() else ""
@@ -4436,17 +4460,14 @@ async def sign_out(request: Request, refresh_token: str = Form(...),
 @auth_router.post("/sign-out-everywhere")
 async def sign_out_everywhere(auth: AuthContext = Depends(get_auth), db: Session = Depends(get_db)):
     """End every sign-in of the caller's: all their refresh-token families and Origin sessions."""
-    from origin.services import origin_session
-
     from origin.services import authority_ledger as _ledger
-
-    from origin.services import not_before
+    from origin.services.sign_ins import end_all_sign_ins
 
     who = _interactive(auth)
-    n = _refresh_tokens.revoke_person(db, who)
-    origin_session.revoke_person(db, who)
-    not_before.end_all(db, who)              # every token issued before now, legacy ones too
+    n = end_all_sign_ins(db, who)
     db.commit()
+    from origin.services import signout_notice
+    await signout_notice.send_now()          # the authority service hears of it at once (B-5131)
     jobs = _ledger.revoke_person_job_grants(db, who)
     return {"signed_out": True, "revoked": n, "job_grants_revoked": jobs}
 
@@ -4534,9 +4555,10 @@ async def my_keys(request: Request, auth: AuthContext = Depends(get_auth),
 @auth_router.post("/me/keys")
 async def mint_my_key(request: Request, body: dict = Body(...),
                       auth: AuthContext = Depends(get_auth), db: Session = Depends(get_db)):
-    """Mint a grant key (`{name, expires_at, members: [{resource_id, actions}], agent?}`): only in
-    the person's Origin session, as for a job grant. Each member needs Admin on its resource and
-    carries nothing the person does not hold; the key ends within 90 days. The token is returned
+    """Mint a grant key (`{name, expires_at, members: [{resource_id, actions, name?}], agent?}`):
+    only in the person's Origin session, as for a job grant. Each member needs Admin on its
+    resource and carries nothing the person does not hold; a member's name is the role it gives
+    the key there. The key ends within 90 days. The token is returned
     here once, and is stored nowhere."""
     from origin.services import authority_ledger as _ledger, person_step_up
 
@@ -4638,6 +4660,8 @@ async def link_provider(
     # links nothing, whatever step-up comes with it.
     attempt = link_attempts.live(db, body.state, str(person.id))
     pending = authorization_codes.get(body.code) or {}
+    if pending and _expired(pending, _CODE_TTL):
+        pending = {}
     if not pending.get("code_challenge") or pending.get("code_challenge_method") != "S256":
         raise HTTPException(status_code=403, detail="the sign-in to be linked carries no PKCE "
                             "challenge (S256)")
@@ -4657,7 +4681,7 @@ async def link_provider(
             or auth_data.get("redirect_uri") != person_step_up.link_uri()):
         raise HTTPException(status_code=403, detail="the sign-in to be linked was not made by "
                             "Origin's own page for this link")
-    if datetime.now(timezone.utc) - auth_data["timestamp"] > _CODE_TTL:
+    if _expired(auth_data, _CODE_TTL):
         raise HTTPException(status_code=400, detail="Authorization code expired")
     _require_s256_verifier(auth_data, body.code_verifier)
 

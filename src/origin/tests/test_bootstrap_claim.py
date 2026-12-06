@@ -294,3 +294,42 @@ def test_claim_rejects_extra_fields(client: TestClient, origin_app, with_authori
     )
     assert resp.status_code == 422
 
+
+# The password policy is read in one place (`services/password_policy.py`): a minimum set above
+# the default applies to the bootstrap claim and setup as it does to sign-up, and every password
+# route answers 404 while password auth is off.
+
+def test_claim_takes_the_minimum_the_setting_names(client: TestClient, origin_app, with_authority):
+    from origin.services.platform_settings_service import settings as platform_settings
+    platform_settings._values["auth.password.min_length"] = "16"
+    resp = client.post(
+        "/auth/bootstrap/claim",
+        json={"token": "the-secret-token", "password": "fifteen-chars-x"},
+    )
+    assert resp.status_code == 422, resp.text
+    assert "16 characters" in resp.json()["detail"]
+
+
+def test_setup_takes_the_minimum_the_setting_names(client: TestClient, origin_app, monkeypatch):
+    from origin.routers import setup_router
+    from origin.services.platform_settings_service import settings as platform_settings
+    platform_settings._values["auth.password.min_length"] = "16"
+    monkeypatch.setattr(setup_router, "_verify_setup_token", lambda token: None)
+    resp = client.post(
+        "/setup/complete", headers={"X-Setup-Token": "t"},
+        json={"operator": {"email": "operator@example.com", "password": "fifteen-chars-x"}},
+    )
+    assert resp.status_code == 422, resp.text
+    assert "16 characters" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize("path", [
+    "/auth/authorize/password", "/auth/authorize/register", "/auth/password/login",
+    "/auth/password/register", "/auth/password/reset-request", "/auth/password/reset-confirm",
+])
+def test_every_password_route_is_404_while_password_auth_is_off(client: TestClient, origin_app, path):
+    from origin.services.platform_settings_service import settings as platform_settings
+    platform_settings._values["auth.password.enabled"] = "false"
+    resp = client.post(path, json={})
+    assert resp.status_code == 404, resp.text
+    assert resp.json()["detail"] == "Password auth is disabled"

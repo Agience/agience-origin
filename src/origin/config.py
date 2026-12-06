@@ -120,6 +120,11 @@ CUSTOM_OIDC_CLIENT_SECRET: Optional[str] = None
 CUSTOM_OIDC_REDIRECT_URI: Optional[str] = None
 CUSTOM_OIDC_SCOPES: str = "openid email profile"
 
+# Who signs people in: `origin` (Origin's own sign-in), `oidc` (the custom OIDC provider) or a
+# registered provider's name (`entra`, `google`, `auth0`). Any value but `origin` turns
+# Origin's own sign-in off (`services.identity_mode`).
+IDENTITY_PROVIDER: str = "origin"
+
 # Password auth. `auth.password.enabled` and `auth.password.min_length` are platform settings and
 # are read straight from the settings cache at each call site, so they have no module variable here.
 #
@@ -431,6 +436,28 @@ PERSON_LOOKUP_SUBJECT_TOKEN_REQUIRED: bool = os.getenv(
 # AUTHORITY_ISSUER=https://<domain> on every service; falls back to ORIGIN_URI for
 # single-host/dev where they coincide.
 AUTHORITY_ISSUER: str = _origin_only(os.getenv("AUTHORITY_ISSUER") or ORIGIN_URI)
+
+# The authority service a node may run beside Origin (agience-authority), by its base URL. When
+# set, a person's sign-out everywhere sends it Origin's signed sign-out notice
+# (`services.signout_notice`); empty, nothing is sent.
+AUTHORITY_SERVICE_URI: str = os.getenv("AUTHORITY_SERVICE_URI", "").strip().rstrip("/")
+
+
+def settle_issuer(stored_facet_uri: Optional[str] = None) -> str:
+    """Set and return the issuer a running Origin signs and verifies with, once its platform
+    settings are loaded: `AUTHORITY_ISSUER` from the environment, then `ORIGIN_URI` from the
+    environment, then the stored `branding.facet_uri`, then the value read above. Mantle and Chorus
+    read `AUTHORITY_ISSUER` first too, so every service names the same issuer.
+
+    Origin's startup and every process that signs for it (the authority bootstrap script) call this,
+    so a credential the script mints carries the `iss` the server checks.
+    """
+    global AUTHORITY_ISSUER
+    AUTHORITY_ISSUER = _origin_only(
+        os.getenv("AUTHORITY_ISSUER") or os.getenv("ORIGIN_URI") or stored_facet_uri
+        or AUTHORITY_ISSUER or "http://localhost:8080")
+    return AUTHORITY_ISSUER
+
 # Authority domain = host of the public issuer (e.g. my.agience.ai), not the internal
 # origin host. Derived from AUTHORITY_ISSUER so it's the public domain everywhere.
 AUTHORITY_DOMAIN: str = _urlparse(AUTHORITY_ISSUER).hostname or "localhost"
@@ -491,4 +518,7 @@ _SETTING_MAP: dict[str, tuple[str]] = {
     "auth.oidc.client_secret": ("CUSTOM_OIDC_CLIENT_SECRET",),
     "auth.oidc.redirect_uri": ("CUSTOM_OIDC_REDIRECT_URI",),
     "auth.oidc.scopes": ("CUSTOM_OIDC_SCOPES",),
+
+    # Who signs people in
+    "auth.identity_provider": ("IDENTITY_PROVIDER",),
 }

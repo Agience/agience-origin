@@ -1,8 +1,9 @@
 /* A grant key, minted or revoked at Origin's own page (John, 2026-11-14).
  *
  * The app opens this page with the key to make (`name`, `members` as `id:read+update,id2:read`,
- * `days` up to 90, `agent`) or the key to revoke (`revoke`), and `back`, its own origin, which
- * Origin checked before serving the page. The key is minted in the person's Origin session. Its
+ * a member's role after a `|`, URL-encoded, as `id:update|role`, `days` up to 90, `agent`) or
+ * the key to revoke (`revoke`), and `back`, its own origin, which Origin checked before serving
+ * the page. The key is minted in the person's Origin session. Its
  * token is shown here once and goes nowhere else; only the key's id goes back, to `back` alone. */
 (function () {
   const $ = function (s) { return document.querySelector(s); }, msg = $("#msg");
@@ -13,11 +14,20 @@
   const revoke = q.get("revoke") || "";
   const days = Math.max(1, Math.min(90, parseInt(q.get("days") || "30", 10) || 30));
   const members = (q.get("members") || "").split(",").map(function (s) {
+    const bar = s.indexOf("|");
+    let role = "";
+    if (bar >= 0) {
+      try { role = decodeURIComponent(s.slice(bar + 1)).trim(); } catch (e) { return null; }
+      s = s.slice(0, bar);
+    }
     const at = s.lastIndexOf(":");
     if (at <= 0) return null;
     const actions = s.slice(at + 1).split("+").map(function (a) { return a.trim(); })
       .filter(Boolean);
-    return actions.length ? { resource_id: s.slice(0, at).trim(), actions: actions } : null;
+    if (!actions.length) return null;
+    const m = { resource_id: s.slice(0, at).trim(), actions: actions };
+    if (role) m.name = role;
+    return m;
   }).filter(Boolean);
   const PATH = "/auth/me/keys";
 
@@ -53,7 +63,8 @@
     members.forEach(function (m) {
       const row = document.createElement("div"); row.className = "kv";
       const id = document.createElement("span"); id.textContent = m.resource_id;
-      const what = document.createElement("span"); what.textContent = m.actions.join(", ");
+      const what = document.createElement("span");
+      what.textContent = m.actions.join(", ") + (m.name ? ", as the role " + m.name : "");
       row.appendChild(id); row.appendChild(what); list.appendChild(row);
     });
   }

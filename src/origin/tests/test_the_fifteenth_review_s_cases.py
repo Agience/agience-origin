@@ -157,12 +157,14 @@ def test_an_invite_or_grant_is_made_only_on_the_preview_the_owner_confirmed(cust
     body = {"resource_id": "W", "actions": ["read"], "email": "carol@team.test"}
     _as(c, alice_id)
     assert c.post(f"{BASE}/invites", json=body, headers=_hdr()).status_code == 409   # unpreviewed
-    assert c.post(f"{BASE}/grants", json={"resource_id": "W", "grantee_id": carol_id,
-                                          "actions": ["read"]}, headers=_hdr()).status_code == 409
+    entry = af.grant("g-W-carol", carol_id, "W", ["read"])
+    assert c.post(f"{BASE}/grant-proof", json={"entry": entry},
+                  headers=_hdr()).status_code == 409                               # unpreviewed
     seen = _preview(c, alice_id, "W").json()["preview"]
     # What Origin holds changes after the preview: the owner confirms again.
-    af.ok(c.post(f"{BASE}/grants", json={"resource_id": "W", "grantee_id": carol_id,
-                                         "actions": ["read"], "preview": seen}, headers=_hdr()))
+    proof = af.ok(c.post(f"{BASE}/grant-proof", json={"entry": entry, "preview": seen},
+                         headers=_hdr()))
+    af.ok(af.submit(c, _alice, entry, proof={"person": proof["proof"]}, via_session=False))
     r = c.post(f"{BASE}/invites", json={**body, "preview": seen}, headers=_hdr())
     assert r.status_code == 409 and "preview" in r.text, r.text
     again = _preview(c, alice_id, "W").json()["preview"]

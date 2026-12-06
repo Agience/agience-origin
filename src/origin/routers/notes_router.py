@@ -219,15 +219,14 @@ def sign_out_everywhere(body: Revoke, request: Request, db: Session = Depends(ge
     """Every sign-in of the viewer's ends: refresh tokens, Origin sessions, job grants. Notes already
     minted stay until revoked; "Revoke all unspent" is its own button."""
     from origin.services import authority_ledger as _ledger
-    from origin.services import not_before
-    from origin.services import refresh_tokens as _refresh_tokens
+    from origin.services.sign_ins import end_all_sign_ins
     row = _session(request, db)
     _check_form(request, row, "sign-out-everywhere", body.form)
     who = row.person_id
-    n = _refresh_tokens.revoke_person(db, who)
-    origin_session.revoke_person(db, who)
-    not_before.end_all(db, who)
+    n = end_all_sign_ins(db, who)
     db.commit()
+    from origin.services import signout_notice
+    signout_notice.send_pending_now()        # the authority service hears of it at once (B-5131)
     jobs = _ledger.revoke_person_job_grants(db, who)
     return {"signed_out": True, "revoked": n, "job_grants_revoked": jobs}
 

@@ -33,6 +33,12 @@ _GMAIL_TOKEN_URL = "https://oauth2.googleapis.com/token"
 _GMAIL_SEND_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send"
 
 
+def _tag(address: str) -> str:
+    """The address as the log carries it: its tag (`auth_service.log_tag`), never the address."""
+    from origin.services.auth_service import log_tag
+    return log_tag(address or "")
+
+
 def _provider() -> str:
     """Active email provider. DB-backed setting wins; ``EMAIL_PROVIDER`` env is
     the first-boot fallback (same precedence the rest of the platform uses).
@@ -138,7 +144,7 @@ async def send_email(
     cfg = _get_provider_config()
     provider = cfg["provider"]
     if not provider:
-        logger.warning("Email not configured — cannot send to %s", to_email)
+        logger.warning("Email not configured — cannot send to address %s", _tag(to_email))
         return False
     refuse_a_real_provider_under_test(provider)
     try:
@@ -157,7 +163,7 @@ async def send_email(
         logger.error("Unknown email provider: %s", provider)
         return False
     except Exception:
-        logger.exception("Failed to send email to %s via %s", to_email, provider)
+        logger.exception("Failed to send email to address %s via %s", _tag(to_email), provider)
         return False
 
 
@@ -428,7 +434,7 @@ async def _send_smtp(cfg: dict, to: str, subject: str, html: str, text: Optional
         await smtp.login(cfg["smtp_username"], cfg["smtp_password"])
     await smtp.send_message(msg)
     await smtp.quit()
-    logger.info("Email sent via SMTP to %s", to)
+    logger.info("Email sent via SMTP to address %s", _tag(to))
     return True
 
 
@@ -449,7 +455,7 @@ async def _send_ses(cfg: dict, to: str, subject: str, html: str, text: Optional[
         Destination={"ToAddresses": [to]},
         Message={"Subject": {"Data": subject}, "Body": body},
     )
-    logger.info("Email sent via SES to %s", to)
+    logger.info("Email sent via SES to address %s", _tag(to))
     return True
 
 
@@ -474,7 +480,7 @@ async def _send_sendgrid(cfg: dict, to: str, subject: str, html: str, text: Opti
             timeout=30,
         )
         resp.raise_for_status()
-    logger.info("Email sent via SendGrid to %s", to)
+    logger.info("Email sent via SendGrid to address %s", _tag(to))
     return True
 
 
@@ -498,7 +504,7 @@ async def _send_resend(cfg: dict, to: str, subject: str, html: str, text: Option
             timeout=30,
         )
         resp.raise_for_status()
-    logger.info("Email sent via Resend to %s", to)
+    logger.info("Email sent via Resend to address %s", _tag(to))
     return True
 
 
@@ -542,5 +548,5 @@ async def _send_gmail(cfg: dict, to: str, subject: str, html: str, text: Optiona
             timeout=30,
         )
         resp.raise_for_status()
-    logger.info("Email sent via Gmail to %s", to)
+    logger.info("Email sent via Gmail to address %s", _tag(to))
     return True

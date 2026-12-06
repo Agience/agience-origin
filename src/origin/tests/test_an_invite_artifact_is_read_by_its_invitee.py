@@ -89,15 +89,6 @@ def test_declining_ends_the_read_of_the_record(custody_client, mailed):
     assert not _reads(bob) and _read_state(inv) == "revoked"
 
 
-def test_revoking_the_invite_ends_the_read_of_the_record(custody_client, mailed):
-    c = custody_client
-    ann, bob, inv = _setup(c)
-    _record(c, ann, inv)
-    _as(c, ann)
-    assert c.post(f"/auth/me/authority/grants/{inv}/revoke", headers=_hdr()).status_code == 200
-    assert not _reads(bob) and _read_state(inv) == "revoked"
-
-
 def test_an_address_with_no_verified_account_gets_the_same_answer_and_no_grant(custody_client,
                                                                                mailed):
     c = custody_client
@@ -140,3 +131,40 @@ def test_an_invite_is_recorded_once(custody_client, mailed):
     assert _record(c, ann, inv).status_code == 200
     assert _record(c, ann, inv, "Rec2").status_code == 409
     assert not _reads(bob, "Rec2")
+
+
+def test_an_invite_revoked_at_mantle_ends_the_read_of_the_record(custody_client, mailed):
+    """Revoked at Mantle on the inviter's proof, as the sharing dialog revokes it."""
+    from origin.db.session import SessionLocal
+    from origin.models.authority_ledger import AuthorityGrant, InviteAddress
+    from origin.routers.authority_session_router import _entry_from
+    from origin.tests import test_a_grant_change_through_mantle_stands_on_the_person_s_proof as _pm
+    c = custody_client
+    ann, bob, inv = _setup(c)
+    _record(c, ann, inv)
+    assert _reads(bob)
+    with SessionLocal() as db:
+        gone = _entry_from(db.get(AuthorityGrant, inv), state="revoked")
+    af.ok(_pm._through_mantle(c, _TOKENS["ann"][1], gone, _pm._proof(ann, gone)))
+    assert not _reads(bob) and _read_state(inv) == "revoked"
+    with SessionLocal() as db:
+        assert db.get(InviteAddress, inv) is None
+
+
+def test_an_invite_closed_at_mantle_in_any_way_is_settled_as_a_revoke_is(custody_client, mailed):
+    """Closed at Mantle as retired, not revoked: the ledger settles every entry that ends an invite,
+    whatever its state and path, so the read and the address go the same way."""
+    from origin.db.session import SessionLocal
+    from origin.models.authority_ledger import AuthorityGrant, InviteAddress
+    from origin.routers.authority_session_router import _entry_from
+    from origin.tests import test_a_grant_change_through_mantle_stands_on_the_person_s_proof as _pm
+    c = custody_client
+    ann, bob, inv = _setup(c)
+    _record(c, ann, inv)
+    with SessionLocal() as db:
+        assert db.get(InviteAddress, inv) is not None
+        gone = _entry_from(db.get(AuthorityGrant, inv), state="retired")
+    af.ok(_pm._through_mantle(c, _TOKENS["ann"][1], gone, _pm._proof(ann, gone)))
+    assert not _reads(bob) and _read_state(inv) == "revoked"
+    with SessionLocal() as db:
+        assert db.get(InviteAddress, inv) is None

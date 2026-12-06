@@ -124,9 +124,10 @@ def test_count_reports_the_replica_s_counts(custody_client, monkeypatch, capfd):
     assert out != "grants=0 roots=0 edges=0\n"
 
 
-def _own_process(tmp_path, keys_dir, *argv):
+def _own_process(tmp_path, keys_dir, *argv, env_extra=None, stored=None):
     """The script as the release tool runs it: a fresh process where Origin's startup has not run,
-    against a database file that holds Origin's tables and an operator, made at the first call."""
+    against a database file that holds Origin's tables and an operator, made at the first call.
+    `env_extra` adds environment variables; `stored` adds platform settings to the new database."""
     import os
     import subprocess
     import sys
@@ -145,10 +146,14 @@ def _own_process(tmp_path, keys_dir, *argv):
         Base.metadata.create_all(engine)
         with Session(engine) as db:
             db.add(PlatformSetting(key="platform.operator_id", value=af.OPERATOR, is_secret=False))
+            for key, value in (stored or {}).items():
+                db.add(PlatformSetting(key=key, value=value, is_secret=False))
             db.commit()
         engine.dispose()
-    env = {k: v for k, v in os.environ.items() if not k.startswith("ORIGIN_SKIP")}
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("ORIGIN_SKIP") and k not in ("ORIGIN_URI", "AUTHORITY_ISSUER")}
     env.update({"DATABASE_URL": url, "KEYS_DIR": str(keys_dir), "AGIENCE_NO_DOTENV": "1"})
+    env.update(env_extra or {})
     return subprocess.run([sys.executable, "-m", "origin.scripts.authority_bootstrap", *argv],
                           capture_output=True, text=True, env=env, timeout=120)
 
@@ -167,6 +172,50 @@ def test_a_process_of_its_own_counts_mints_and_closes(tmp_path, jwt_keypair):
     run = _own_process(tmp_path, jwt_keypair, "--close")
     assert run.returncode == 0, run.stderr
     assert run.stdout == "bootstrap closed: 1 window(s)\n"
+
+
+def _iss(token):
+    import base64
+    import json
+
+    body = token.split(".")[1]
+    return json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))["iss"]
+
+
+def test_the_credential_carries_the_issuer_the_running_origin_settles(tmp_path, jwt_keypair):
+    """Origin settles its issuer as Mantle and Chorus do: `AUTHORITY_ISSUER` first, then
+    `ORIGIN_URI`. With both set and different, the credential carries `AUTHORITY_ISSUER`."""
+    run = _own_process(tmp_path, jwt_keypair, stored={"branding.facet_uri": "https://facet.example.com"},
+                       env_extra={"ORIGIN_URI": "http://127.0.0.1:8180",
+                                  "AUTHORITY_ISSUER": "https://issuer.example.com"})
+    assert run.returncode == 0, run.stderr
+    assert _iss(run.stdout.strip()) == "https://issuer.example.com"
+
+
+def test_with_no_authority_issuer_the_credential_carries_origin_uri(tmp_path, jwt_keypair):
+    run = _own_process(tmp_path, jwt_keypair, stored={"branding.facet_uri": "https://facet.example.com"},
+                       env_extra={"ORIGIN_URI": "http://127.0.0.1:8180"})
+    assert run.returncode == 0, run.stderr
+    assert _iss(run.stdout.strip()) == "http://127.0.0.1:8180"
+
+
+def test_with_neither_set_the_credential_carries_the_stored_facet_uri(tmp_path, jwt_keypair):
+    run = _own_process(tmp_path, jwt_keypair, stored={"branding.facet_uri": "https://facet.example.com"})
+    assert run.returncode == 0, run.stderr
+    assert _iss(run.stdout.strip()) == "https://facet.example.com"
+
+
+def test_startup_settles_the_same_issuer_the_script_signs_with(monkeypatch):
+    """Origin's startup calls `settle_issuer` with the stored facet URI, as the script does."""
+    from origin import config
+
+    monkeypatch.setattr(config, "AUTHORITY_ISSUER", config.AUTHORITY_ISSUER)
+    monkeypatch.setenv("ORIGIN_URI", "http://127.0.0.1:8180")
+    monkeypatch.setenv("AUTHORITY_ISSUER", "https://issuer.example.com/path")
+    assert config.settle_issuer("https://facet.example.com") == "https://issuer.example.com"
+    assert config.AUTHORITY_ISSUER == "https://issuer.example.com"
+    monkeypatch.delenv("AUTHORITY_ISSUER")
+    assert config.settle_issuer("https://facet.example.com") == "http://127.0.0.1:8180"
 
 
 class _Answer:
@@ -260,6 +309,44 @@ def test_a_listed_window_states_only_the_ids_on_stdin(custody_client, monkeypatc
     af.ok(af.submit(custody_client, boot, af.grant("g-old", "someone", "Old"), bootstrap=True))
     r = af.submit(custody_client, boot, af.root("Other"), bootstrap=True)
     assert r.status_code == 403 and "lists" in r.json()["detail"]
+
+
+def _lists():
+    from origin.db.session import SessionLocal
+    from origin.models.authority_ledger import AuthorityBootstrapWindow
+
+    with SessionLocal() as db:
+        return [w.ids for w in db.query(AuthorityBootstrapWindow).order_by(
+            AuthorityBootstrapWindow.opened_at).all()]
+
+
+def test_a_closed_or_expired_window_keeps_no_id_list(custody_client, monkeypatch, capfd):
+    """2026-12-01, prod: each seed window kept its full id list after it closed, 15 MB over seven
+    windows. A spent window's list is dropped; the live one keeps its own."""
+    import datetime as dt
+
+    from origin.db.session import SessionLocal
+    from origin.models.authority_ledger import AuthorityBootstrapWindow
+
+    af.operator(monkeypatch)
+    _stdin(monkeypatch, "Old")
+    _run(capfd, "--ids-stdin")
+    assert _lists() == ['["Old"]']
+    assert _run(capfd, "--close")[1] == "bootstrap closed: 1 window(s)\n"
+    assert _lists() == [None], "close drops the list"
+    _stdin(monkeypatch, "Gone")
+    _run(capfd, "--ids-stdin")
+    with SessionLocal() as db:   # left open past its expiry, as a seed killed mid-run leaves it
+        w = db.query(AuthorityBootstrapWindow).filter(AuthorityBootstrapWindow.ids.isnot(None)).one()
+        w.expires_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=1)
+        db.commit()
+    _stdin(monkeypatch, "Next")
+    _, out, _ = _run(capfd, "--ids-stdin")
+    assert _lists() == [None, None, '["Next"]'], "the next mint drops the expired one's list"
+    boot = out.strip()
+    af.ok(af.submit(custody_client, boot, af.root("Next"), bootstrap=True))
+    assert _run(capfd, "--close")[1] == "bootstrap closed: 2 window(s)\n", "the expired one was never closed"
+    assert _lists() == [None, None, None]
 
 
 def test_a_listed_window_with_no_ids_is_not_opened(custody_client, monkeypatch, capfd):

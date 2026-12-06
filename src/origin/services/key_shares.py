@@ -149,10 +149,15 @@ def same_share(row: KeyCustodyShare, share: dict) -> bool:
         return False
 
 
-def release_share(db: Session, principal_id: str) -> Optional[dict]:
-    """The stored share for `principal_id`, None when none is stored, or `ShareUnreadable`."""
-    row = _read(db, principal_id)
-    return None if row is None else _open(row)
+def read_share_row(db: Session, principal_id: str) -> Optional[KeyCustodyShare]:
+    """The stored share's row for `principal_id`, read fresh from the database, or None. A
+    release reads it once and opens it with `open_share`."""
+    return _read(db, principal_id)
+
+
+def open_share(row: KeyCustodyShare) -> dict:
+    """The share a row holds, decrypted; `ShareUnreadable` when it does not decrypt."""
+    return _open(row)
 
 
 def store_share(db: Session, principal_id: str, share: dict, *,

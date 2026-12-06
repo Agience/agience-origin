@@ -4,8 +4,8 @@ Mantle owns and serves grants. A change that affects who reaches what counts at 
 release) only once Origin has
 
   1. verified the acting person's own credential (`share_credentials.verify_share_credential`);
-  2. checked, against its own replica, that this person may make the change (the rules below,
-     Mantle's own, ported in `authority_reach`); and
+  2. checked, against its own replica, that this person may make the change (the shared rules,
+     `prism.trust.rules`, over the reach rules of `prism.trust.reach`); and
   3. appended the entry, hash-chained to the one before, and co-signed it with Origin's key.
 
 The replica (`authority_nodes`, `authority_grants`, `authority_edges`, `authority_roots`) is
@@ -70,13 +70,14 @@ entry that last set that state, and nothing is appended: resubmitting is safe.
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import json
 import re
 import secrets
 import logging
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -96,264 +97,43 @@ from prism.trust.ledger import GENESIS  # noqa: E402  (one name both repos read,
 
 #: How long after an entry its actor may withdraw it as a write that did not commit.
 COMPENSATION_WINDOW_SECONDS = 60
-#: How fresh a new key principal's recorded creation must be.
-ROOT_FRESHNESS_MINUTES = 10
 from prism.trust.ledger import LEDGER_VERSION  # noqa: E402
-_MAX_ID = 128
 
 #: The scope of the operator's bootstrap credential, and its longest life.
 BOOTSTRAP_SCOPE = "authority.bootstrap"
 MAX_BOOTSTRAP_MINUTES = 60
 
-#: States that mean a grant confers nothing.
-_ACTIVE = "active"
+
+# -- the body and the rules (shared) --------------------------------------------------------------
+
+from prism.trust.rules import (  # noqa: E402,F401  (the rules every co-signer decides by)
+    entry_hash,
+    ROOT_FRESHNESS_MINUTES, _MAX_ID, _ACTIVE, EntryRefused, _FIELDS, KINDS, LINK_STATES, _OPTIONAL,
+    TARGET_KINDS, canonical, _id, _actions, _canonical_time, normalise, _JOB_NAME,
+    JOB_GRANT_MAX_DAYS, KEY_MAX_DAYS, TIMER_JOB_PREFIX, RUN_JOB_PREFIX, RUN_GRANT_MAX_MINUTES,
+    AGENT_WINDOW_PREFIX, AGENT_WINDOW_MAX_DAYS, AGENT_WINDOW_ACTIONS, is_agent_window_job,
+    is_reach_job, body_digest, Context, _grant_from_body, _structure, _confers, parse_time,
+    _later, _widens, _seen, _same_mask, _creation_grant, _reached_actions, SESSION_TARGETED,
+    is_invite_target, _target_or_none, _claim, _retires_unchanged, MANTLE_HELD, ORIGIN_SESSION,
+    SESSION_ONLY, _session_only, _held_grant_allowed, _known_server, _grantee_exists,
+    ARTIFACT_GRANTEE, ARTIFACT_ACTIONS, _decide_artifact_grant, _decide_grant, _wider_mask,
+    _decide_edge_add, _decide_edge_remove, _IDENTITY_NS, memory_collection_id,
+    _derived_for_another, _decide_root, _decide_retired_drop_key, _decide_root_retire,
+    _job_scope, _admin_and_read, ORIGIN_PAGE, _decide_job_grant, _decide_key, LINK_CLAIM,
+    LINK_STEP_UPS, _decide_link, _DECIDE, _conducts_existing_link, NON_PERSON_CUSTODY_JOB,
+    platform_principals, _a_root, _decide_narrowed, _decide_persona, _operator_only,
+    _decide_operator, new_accounts_receive_id, new_account_ceiling_id, _new_account_ceiling,
+    _new_account_actions, _new_account_list, _new_account_grant, DEFINITIONS_ACTIONS,
+    platform_operators_id, _definitions_target, _definitions_grant, _structure_key, History as
+    _RulesHistory, Platform as _RulesPlatform, _history, _platform, install_history,
+    install_platform,
+)
 
 
-class EntryRefused(Exception):
-    """The entry is not appended. `status` is the HTTP answer: 400 malformed, 403 not permitted,
-    409 conflicts with the replica."""
-
-    def __init__(self, message: str, status: int = 403) -> None:
-        super().__init__(message)
-        self.status = status
-
-
-# -- the body ------------------------------------------------------------------------------------
-
-_FIELDS = {
-    "grant": {"grant_id", "grantee_id", "grantee_type", "resource_id", "actions", "effect",
-              "state", "expires_at", "target", "max_claims"},
-    "edge.add": {"src", "dst", "origin", "propagate"},
-    "edge.remove": {"src", "dst"},
-    "root": {"principal_id", "root_id"},
-    # Retired (John, 2026-11-03: "It's not a drop key. It's a grant with Add rights and nothing
-    # else."): no new one is taken; one already in the chain still verifies, and applies nothing.
-    "drop_key": {"collection_id", "public"},
-    # The operator's: a root or node someone planted, cleared so its id can be created again.
-    "root.retire": {"principal_id"},
-    # A named background job's own narrow authority (John, 2026-11-02): see `_decide_job_grant`.
-    "job_grant": {"grant_id", "job", "principal", "collections", "expires_at", "state"},
-    # A grant key (John, 2026-11-14): a bearer credential the person mints at Origin's own page.
-    # `token_hash` is sha256 of the `agk_` token, shown once and stored nowhere; `hint` its
-    # non-secret tail. What it reaches is its members: `grant` entries whose grantee (type
-    # `grant`) is this key's `grant_id`. `agent` names the agent it is for (FR-028).
-    "key": {"grant_id", "token_hash", "hint", "name", "expires_at", "state"},
-    # Retired (John, 2026-11-08: rotate a charged root's key, do not confirm it): no new one is
-    # taken; one already in the chain still verifies and replays, and opens nothing.
-    "root.confirm_empty": {"principal_id"},
-}
-KINDS = frozenset(_FIELDS)
-#: Fields an entry may carry beyond `_FIELDS`, kept in its body only when given, so an entry made
-#: before the field existed hashes as it did. A job grant's `reach` (John, 2026-11-10): the ids a
-#: timer's delegation may touch, and nothing outside them. Its `actions`: the most an agent window's
-#: sessions may do there (FR-032).
-_OPTIONAL: Dict[str, frozenset] = {"job_grant": frozenset({"reach", "actions"}),
-                                   "key": frozenset({"agent"})}
-TARGET_KINDS = frozenset({"user_id", "email", "domain"})
-
-
-def canonical(obj: Any) -> str:
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-
-
-def _id(body: dict, key: str) -> str:
-    v = body.get(key)
-    if not isinstance(v, str) or not v or len(v) > _MAX_ID:
-        raise EntryRefused(f"{key} must be a non-empty string of at most {_MAX_ID}", 400)
-    return v
-
-
-def _actions(value: Any, key: str) -> List[str]:
-    if not isinstance(value, list) or not all(isinstance(a, str) for a in value):
-        raise EntryRefused(f"{key} must be a list of action names", 400)
-    unknown = sorted(set(value) - set(ACTIONS))
-    if unknown:
-        raise EntryRefused(f"{key} names actions outside CRUDEASIO: {unknown}", 400)
-    return [a for a in ACTIONS if a in set(value)]          # CRUDEASIO order, no repeats
-
-
-def _canonical_time(value: str) -> str:
-    """An expiry in its one stored form (review 18): UTC, ISO-8601."""
-    return parse_time(value).astimezone(timezone.utc).isoformat()
-
-
-def normalise(body: Any, *, canonical_times: bool = True) -> dict:
-    """The entry body in its one canonical shape, or `EntryRefused` (400). Each expiry is stored
-    as UTC ISO-8601 (review 18), so Origin and Mantle read one value one way. With
-    `canonical_times=False` an expiry is kept as given (still checked): the shape a submission's
-    body digest is taken over, and the one an entry stored before review 18 was stored in."""
-    if not isinstance(body, dict):
-        raise EntryRefused("an entry is an object", 400)
-    kind = body.get("kind")
-    if kind not in _FIELDS:
-        raise EntryRefused(f"unknown entry kind {kind!r}", 400)
-    extra = sorted(set(body) - _FIELDS[kind] - _OPTIONAL.get(kind, frozenset()) - {"kind"})
-    missing = sorted(_FIELDS[kind] - set(body))
-    if extra or missing:
-        raise EntryRefused(f"a {kind} entry has exactly {sorted(_FIELDS[kind])}; extra {extra}, "
-                           f"missing {missing}", 400)
-    out: Dict[str, Any] = {"kind": kind}
-    if kind == "grant":
-        for k in ("grant_id", "grantee_id", "grantee_type", "resource_id"):
-            out[k] = _id(body, k)
-        out["actions"] = _actions(body["actions"], "actions")
-        effect = str(body["effect"] or "").strip().lower()
-        if effect not in ("allow", "deny"):
-            raise EntryRefused("effect is allow or deny", 400)
-        out["effect"] = effect
-        state = body["state"]
-        if not isinstance(state, str) or not state or len(state) > 32:
-            raise EntryRefused("state must be a short string", 400)
-        out["state"] = state
-        exp = body["expires_at"]
-        if exp is not None and (not isinstance(exp, str) or len(exp) > 64):
-            raise EntryRefused("expires_at is an ISO time or null", 400)
-        if exp:
-            try:
-                parse_time(exp)
-            except ValueError:
-                raise EntryRefused("expires_at is not an ISO-8601 time", 400) from None
-        out["expires_at"] = (_canonical_time(exp) if canonical_times else exp) if exp else None
-        target = body["target"]
-        if target is not None:
-            if (not isinstance(target, dict) or set(target) != {"kind", "digest"}
-                    or target["kind"] not in TARGET_KINDS
-                    or not isinstance(target["digest"], str) or len(target["digest"]) != 64):
-                raise EntryRefused("target is {kind: user_id|email|domain, digest} or null", 400)
-            if out["grantee_type"] != "invite":
-                raise EntryRefused("only an invite has a target", 400)
-            target = {"kind": target["kind"], "digest": target["digest"]}
-        out["target"] = target
-        mc = body["max_claims"]
-        if mc is not None and (not isinstance(mc, int) or isinstance(mc, bool) or mc < 0):
-            raise EntryRefused("max_claims is a non-negative integer or null", 400)
-        if mc is not None and out["grantee_type"] != "invite":
-            raise EntryRefused("only an invite has a claim limit", 400)
-        out["max_claims"] = mc
-    elif kind in ("edge.add", "edge.remove"):
-        out["src"], out["dst"] = _id(body, "src"), _id(body, "dst")
-        if out["src"] == out["dst"]:
-            raise EntryRefused("an edge joins two different nodes", 400)
-        if kind == "edge.add":
-            if not isinstance(body["origin"], bool):
-                raise EntryRefused("origin is a boolean", 400)
-            out["origin"] = body["origin"]
-            prop = body["propagate"]
-            out["propagate"] = None if prop is None else _actions(prop, "propagate")
-    elif kind == "drop_key":
-        out["collection_id"] = _id(body, "collection_id")
-        pub = body["public"]
-        try:
-            raw = base64.b64decode(pub, validate=True) if isinstance(pub, str) else b""
-        except (ValueError, TypeError):
-            raw = b""
-        if len(raw) != 32:
-            raise EntryRefused("public is a base64 X25519 public key", 400)
-        out["public"] = base64.b64encode(raw).decode("ascii")
-    elif kind in ("root.retire", "root.confirm_empty"):
-        out["principal_id"] = _id(body, "principal_id")
-    elif kind == "key":
-        out["grant_id"] = _id(body, "grant_id")
-        th = body["token_hash"]
-        if not isinstance(th, str) or not re.fullmatch(r"[0-9a-f]{64}", th):
-            raise EntryRefused("token_hash is a sha256 hex digest", 400)
-        out["token_hash"] = th
-        for k, most in (("hint", 16), ("name", 200)):
-            v = body[k]
-            if not isinstance(v, str) or not v.strip() or len(v) > most:
-                raise EntryRefused(f"{k} is a non-empty string of at most {most}", 400)
-            out[k] = v.strip()
-        exp = body["expires_at"]
-        try:
-            parse_time(exp) if isinstance(exp, str) else (_ for _ in ()).throw(ValueError())
-        except ValueError:
-            raise EntryRefused("expires_at is an ISO-8601 time", 400) from None
-        out["expires_at"] = _canonical_time(exp) if canonical_times else exp
-        if body["state"] not in (_ACTIVE, "revoked"):
-            raise EntryRefused("a key's state is active or revoked", 400)
-        out["state"] = body["state"]
-        agent = body.get("agent")
-        if agent is not None:
-            if not isinstance(agent, str) or not agent.strip() or len(agent) > 200:
-                raise EntryRefused("agent is a non-empty string of at most 200", 400)
-            out["agent"] = agent.strip()
-    elif kind == "job_grant":
-        out["grant_id"], out["principal"] = _id(body, "grant_id"), _id(body, "principal")
-        job = body["job"]
-        if not isinstance(job, str) or not _JOB_NAME.fullmatch(job):
-            raise EntryRefused("job is a dotted name of letters, digits, '-' and '_'", 400)
-        out["job"] = job
-        cols = body["collections"]
-        if not isinstance(cols, list) or not all(isinstance(c, str) and c and len(c) <= _MAX_ID
-                                                 for c in cols) or len(cols) > 64:
-            raise EntryRefused("collections is a list of at most 64 ids", 400)
-        out["collections"] = sorted(set(cols))
-        reach_ids = body.get("reach")
-        if reach_ids is not None:
-            if (not isinstance(reach_ids, list) or len(reach_ids) > 64 or not all(
-                    isinstance(r, str) and r and len(r) <= _MAX_ID for r in reach_ids)):
-                raise EntryRefused("reach is a list of at most 64 ids", 400)
-            if reach_ids:
-                out["reach"] = sorted(set(reach_ids))
-        if body.get("actions") is not None:
-            acts = _actions(body["actions"], "actions")
-            if acts:
-                out["actions"] = sorted(acts)
-        exp = body["expires_at"]
-        try:
-            parse_time(exp) if isinstance(exp, str) else (_ for _ in ()).throw(ValueError())
-        except ValueError:
-            raise EntryRefused("expires_at is an ISO-8601 time", 400) from None
-        out["expires_at"] = _canonical_time(exp) if canonical_times else exp
-        if body["state"] not in (_ACTIVE, "revoked"):
-            raise EntryRefused("a job grant's state is active or revoked", 400)
-        out["state"] = body["state"]
-    else:
-        out["principal_id"], out["root_id"] = _id(body, "principal_id"), _id(body, "root_id")
-    return out
-
-
-#: A job's name: `platform.reindex`, `ledger.retry`.
-_JOB_NAME = re.compile(r"[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+){0,7}")
-#: How long a job grant may run before it is granted again.
-JOB_GRANT_MAX_DAYS = 30
-#: How long a grant key may live (John, 2026-11-14).
-KEY_MAX_DAYS = 90
-#: A timer's job: `lumen.timer.<timer id>`. Its grant names a `reach`, the person's own key and no
-#: collection; the delegations minted under it are narrowed to Lumen or Crystal and carry the reach
-#: (`job_reach`), and it never releases a key share (John, 2026-11-10, BUG-024/BUG-035).
-TIMER_JOB_PREFIX = "lumen.timer."
-#: A workflow's one run, now (John, 2026-11-10: Run now takes a one-shot grant): `lumen.run.<workflow
-#: id>.<nonce>`. As a timer's, it names a `reach` over the person's own key and no collection; it
-#: ends within `RUN_GRANT_MAX_MINUTES`, and only one delegation is ever minted under it, to Crystal.
-RUN_JOB_PREFIX = "lumen.run."
-RUN_GRANT_MAX_MINUTES = 15
-
-
-#: An agent window's standing grant (FR-032): `agent.window.<jkt>`, where `jkt` is the RFC 7638
-#: thumbprint of the key the window made at sign-in. It names a `reach` (the collections its
-#: sessions may work in) and `actions` (the most they may do there), over the person's own key and
-#: no collection, for at most `AGENT_WINDOW_MAX_DAYS`. Only that key signs a session's ask under it,
-#: and it never releases a key share.
-AGENT_WINDOW_PREFIX = "agent.window."
-AGENT_WINDOW_MAX_DAYS = 7
-#: What an agent window's sessions may ever be granted: never delete, evict, share or admin.
-AGENT_WINDOW_ACTIONS = frozenset({"create", "read", "update", "invoke", "add"})
-
-
-def is_agent_window_job(job: str) -> bool:
-    return str(job or "").startswith(AGENT_WINDOW_PREFIX)
-
-
-def is_reach_job(job: str) -> bool:
-    """A job that runs on a reach the person approved: a timer's, or a workflow's one run."""
-    return str(job or "").startswith((TIMER_JOB_PREFIX, RUN_JOB_PREFIX))
-
-
-def body_digest(body: dict) -> str:
-    """SHA-256 of the canonical body: what Mantle's service token for a submission names."""
-    return hashlib.sha256(canonical(normalise(body, canonical_times=False)).encode("utf-8")
-                          ).hexdigest()
+def entries_digest(entries: list) -> str:
+    """SHA-256 of the canonical entries list, as sent: what Mantle's service token for a bootstrap
+    call names. Taken over the list as given, so a malformed entry in it is still named."""
+    return hashlib.sha256(canonical(entries).encode("utf-8")).hexdigest()
 
 
 def proof_digest(proof: Optional[dict]) -> Optional[str]:
@@ -374,7 +154,7 @@ def _grant_of(row: AuthorityGrant) -> Grant:
                  effect=row.effect, state=row.state, expires_at=row.expires_at,
                  created_by=row.created_by or "", target_kind=row.target_kind,
                  target_digest=row.target_digest, max_claims=row.max_claims,
-                 claimed_from=row.claimed_from)
+                 claimed_from=row.claimed_from, name=row.name)
 
 
 def _prop_load(text: Optional[str]):
@@ -408,6 +188,20 @@ class SqlReplica:
         rows = (self.db.query(AuthorityEdge).filter(AuthorityEdge.dst == node_id)
                 .order_by(AuthorityEdge.src).all())
         return [(r.src, _prop_load(r.propagate)) for r in rows]
+
+    def parents_many(self, node_ids):
+        """`parents` for many nodes in one read, each edge marked creation or not:
+        `{dst: [(src, propagate, origin)]}`, each list in `src` order. A node with no edge in is
+        absent."""
+        ids = list(dict.fromkeys(str(i) for i in node_ids))
+        out: Dict[str, List[Tuple[str, Any, bool]]] = {}
+        for at in range(0, len(ids), 500):
+            rows = (self.db.query(AuthorityEdge)
+                    .filter(AuthorityEdge.dst.in_(ids[at:at + 500]))
+                    .order_by(AuthorityEdge.dst, AuthorityEdge.src).all())
+            for r in rows:
+                out.setdefault(r.dst, []).append((r.src, _prop_load(r.propagate), bool(r.origin)))
+        return out
 
     def origin_children(self, node_id):
         rows = (self.db.query(AuthorityEdge.dst)
@@ -506,340 +300,102 @@ def _node_view(created_by, member, part_removed_seq=None, confirmed_empty_seq=No
 
 
 def reach(db: Session) -> Reach:
-    rc = Reach(SqlReplica(db))
+    rc = Reach(SqlReplica(db), platform=platform_principals())
     rc.head = head(db)[0]                  # what a memoized answer is keyed by (review 29, L2)
     return rc
 
 
-# -- the rules ------------------------------------------------------------------------------------
-
-@dataclass
-class Context:
-    """Who is asking and how: the actor (credential subject), the credential kind, and what the
-    submission carries besides the body."""
-
-    actor: str
-    kind: str = "access"
-    ref: str = ""
-    bootstrap: bool = False
-    proof: Optional[dict] = None
-    compensates: Optional[int] = None
-    #: The submission batch (one Mantle operation), and the database, for the creation rule.
-    batch: Optional[str] = None
-    db: Optional[object] = field(default=None, repr=False)
-    #: Filled by the claim rule: the invite this grant spends.
-    claimed_from: Optional[str] = field(default=None)
-    #: Filled by the compensation rule: the withdrawn entry's row as it was before (`prior_state`).
-    restored: Optional[dict] = field(default=None)
-    #: The operator settling an unconfirmed entry (`resolve_unconfirmed`), which may lift a deny.
-    settle: bool = False
-    #: The operator retiring a planted root (`retire_root`): its own denies go with it.
-    retiring: Optional[str] = None
-    #: A narrowed delegation's scopes (kind `narrowed`): what Ember may do for its person.
-    scopes: tuple = ()
-    #: A background delegation's collections, as its job grant lists them (review 16).
-    collections: tuple = ()
-
-
-def _grant_from_body(b: dict, created_by: str = "") -> Grant:
-    t = b.get("target") or {}
-    return Grant(id=b["grant_id"], grantee_id=b["grantee_id"], grantee_type=b["grantee_type"],
-                 resource_id=b["resource_id"], actions=frozenset(b["actions"]),
-                 effect=b["effect"], state=b["state"], expires_at=b["expires_at"],
-                 created_by=created_by, target_kind=t.get("kind"),
-                 target_digest=t.get("digest"), max_claims=b.get("max_claims"))
-
-
-def _structure(g: Grant) -> tuple:
-    return (g.grantee_id, g.grantee_type, g.resource_id, g.actions, g.effect, g.state,
-            g.expires_at, g.target_kind, g.target_digest, g.max_claims)
-
-
-def _confers(g: Optional[Grant]) -> frozenset:
-    """What a grant authorizes: its actions if it is a live allow, else nothing."""
-    if g is None or g.state != _ACTIVE or g.effect != "allow":
-        return frozenset()
-    return g.actions
-
-
-def parse_time(value: Optional[str]) -> Optional[datetime]:
-    """An ISO-8601 time as an aware datetime (a naive one is UTC), or None; `ValueError` for one
-    that does not parse. Every expiry is compared as a time, never as text."""
-    if value is None:
-        return None
-    t = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
-    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
-
-
-def _later(a: Optional[str], b: Optional[str]) -> bool:
-    """Is expiry `a` later than `b` (None is never)?"""
-    if a == b:
-        return False
-    if a is None:
-        return True
-    if b is None:
-        return False
-    return parse_time(a) > parse_time(b)
-
-
-def _widens(prior: Optional[Grant], new: Grant) -> bool:
-    """Does `new` authorize anything `prior` did not, or for longer? A deny or a non-live grant
-    authorizes nothing; dropping a deny widens."""
-    if prior is not None and prior.effect == "deny" and prior.state == _ACTIVE and (
-            new.effect != "deny" or new.state != _ACTIVE or not prior.actions <= new.actions):
-        return True
-    if prior is not None and prior.effect == "deny" and prior.state == _ACTIVE and (
-            _later(prior.expires_at, new.expires_at)):
-        return True                          # a deny that ends sooner lifts it sooner
-    added = _confers(new) - _confers(prior)
-    if added:
-        return True
-    return bool(_confers(new)) and prior is not None and _later(new.expires_at, prior.expires_at)
-
-
-def _seen(rc: Reach, node: str) -> bool:
-    return rc.r.node(node) is not None
-
-
-def _created_in_batch(ctx: "Context", node: str) -> Optional[str]:
-    """How `node` came into being in this submission batch, by this actor: "root" or "edge"
-    (its creation edge), or None. `created_by` grants nothing (architecture §51); a creator's
-    rights are the creation grant co-signed in the same batch as the creation."""
-    if not ctx.batch or ctx.db is None:
-        return None
-    made = ctx.db.get(AuthorityNode, node)
-    if made is None:
-        return None
-    # The entry that brought the node into being, and nothing that merely restates it.
-    row = ctx.db.get(AuthorityEntry, made.seq)
-    if (row is None or row.batch != ctx.batch or row.actor != ctx.actor or row.bootstrap
-            or row.compensates is not None):
-        return None
-    b = json.loads(row.body)
-    if row.kind == "root" and b.get("principal_id") == node:
-        return "root"
-    if row.kind == "edge.add" and b.get("dst") == node and b.get("origin"):
-        return "edge"
-    return None
-
-
-def _same_mask(a, b) -> bool:
-    from origin.services.authority_reach import Mask
-
-    return Mask.from_propagate(a).actions == Mask.from_propagate(b).actions
-
-
-def _creation_grant(rc: Reach, ctx: "Context", new: Grant) -> Optional[str]:
-    """The creator's own grant on what they created in this batch: on a self-rooted id (its
-    root), any actions; on a member (its creation edge, already checked for create or add on the
-    collection), no more than the creator's own walk reaches on it, plus update: whoever creates
-    an artifact may change it (BUG-118). Read is never added, so a create-only member still opens
-    nothing of the collection's."""
-    if new.grantee_id != ctx.actor or new.grantee_type != "user" or new.effect != "allow":
-        return None
-    # The creation grant is the first live grant, and only that. A grant left revoked on an id
-    # the operator retired (`retire_root`) belongs to its earlier life.
-    if any(g.id != new.id and g.state == _ACTIVE for g in rc.r.grants_on(new.resource_id)):
-        return None
-    how = _created_in_batch(ctx, new.resource_id)
-    if how == "root":
-        return "the creation grant on a root created in this batch"
-    if how == "edge" and new.actions <= _reached_actions(rc, ctx.actor, new.resource_id) | {"update"}:
-        return "the creation grant on a member created in this batch, within its reach"
-    return None
-
-
-def _reached_actions(rc: Reach, actor: str, node: str) -> frozenset:
-    """Every action `actor`'s own grants reach on `node`, on it or up its origin chain (the
-    light-cone walk; an invite is no one's grant until claimed)."""
-    return frozenset(a for a in ACTIONS if rc.reaches(actor, node, a))
-
-
-#: The proof an invite's target gives in their own Origin session when they accept it in the app
-#: (FR-004): `{"invite_id": <id>, "session": SESSION_TARGETED}`, with no claim token.
-SESSION_TARGETED = "targeted"
-
-
-def is_invite_target(rc: Reach, actor: str, inv: Grant) -> bool:
-    """Does the invite name `actor`: their id, or their verified address (or its domain)?
-    Raises when an email or domain invite meets an unverified address."""
-    if inv.target_kind == "user_id":
-        return target_digest("user_id", actor) == inv.target_digest
-    email, verified = rc.r.identity(actor) or ("", False)
-    if not verified or "@" not in email:
-        raise EntryRefused("an email or domain invite needs the claimant's verified address")
-    value = email if inv.target_kind == "email" else email.split("@", 1)[1]
-    return target_digest(inv.target_kind, value) == inv.target_digest
-
-
-def _target_or_none(rc: Reach, actor: str, inv: Grant) -> bool:
-    """`is_invite_target`, False where an unverified address cannot be matched."""
-    try:
-        return is_invite_target(rc, actor, inv)
-    except EntryRefused:
-        return False
-
-
-def _claim(rc: Reach, ctx: Context, new: Grant) -> Optional[str]:
-    """The invite-claim rule, or None when this is not a claim it accepts.
-
-    Two proofs are taken. The mailed claim token (`{"invite_id", "token"}`) proves the mailbox.
-    In the app (FR-004), the invite's target accepts it in their own Origin session
-    (`{"invite_id", "session": "targeted"}`): their id, or their verified address, already proves
-    what the token would, so no token is needed. That proof takes an invite to an id or an exact
-    address only. A domain invite names everyone at the domain, so it still needs its mailed
-    token: without it, anyone at the domain could claim an invite that was never sent to them."""
-    proof = ctx.proof or {}
-    invite_id, token = proof.get("invite_id"), proof.get("token")
-    in_session = proof.get("session") == SESSION_TARGETED
-    if not isinstance(invite_id, str) or not (in_session or (isinstance(token, str) and token)):
-        return None
-    inv = rc.r.grant(invite_id)
-    if (inv is None or inv.grantee_type != "invite" or inv.resource_id != new.resource_id
-            or inv.state != _ACTIVE or inv.effect != "allow" or not unexpired(inv.expires_at)):
-        raise EntryRefused("the invite is not a live invite on this resource")
-    if in_session:
-        if ctx.kind != ORIGIN_SESSION:
-            raise EntryRefused("an invite is accepted without its token only in the person's "
-                               "own Origin session")
-        if inv.target_kind not in ("user_id", "email"):
-            raise EntryRefused("an invite to a domain, or to no one, is claimed with its "
-                               "mailed token")
-    elif hashlib.sha256(token.encode()).hexdigest() != inv.grantee_id:
-        raise EntryRefused("the claim token does not match the invite")
-    if inv.target_kind and not is_invite_target(rc, ctx.actor, inv):
-        raise EntryRefused("the claimant is not the invite's target")
-    if inv.max_claims is not None and rc.r.claims_of(inv.id) >= inv.max_claims:
-        raise EntryRefused("the invite has reached its claim limit")
-    if not new.actions <= inv.actions or new.expires_at != inv.expires_at:
-        raise EntryRefused("a claim takes no more than the invite's actions and keeps its expiry")
-    ctx.claimed_from = inv.id
-    return "an invite claim, proven"
+# -- what the rules ask of Origin ------------------------------------------------------------------
 
 
 def _was_creation_edge(db: Session, src: str, dst: str, before_seq: int) -> bool:
     """Was the edge (`src`, `dst`) that entry `before_seq` removed the member's own creation
     edge: the last co-signed `edge.add` for that very pair before it carried `origin`?"""
-    for row in (db.query(AuthorityEntry)
-                .filter(AuthorityEntry.seq < before_seq,
-                        AuthorityEntry.kind.in_(("edge.add", "edge.remove")))
-                .order_by(AuthorityEntry.seq.desc())):
-        body = json.loads(row.body)
-        if (body.get("src"), body.get("dst")) != (src, dst):
-            continue
-        return row.kind == "edge.add" and bool(body.get("origin"))
-    return False
+    row = _before_on_row(db, "\n".join(("edge", src, dst)), ("edge.add", "edge.remove"),
+                         before_seq)
+    return row is not None and row.kind == "edge.add" and bool(json.loads(row.body).get("origin"))
 
 
-def _retires_unchanged(prior: Optional[Grant], new: Grant) -> bool:
-    """A grant taken from active to retired or deleted, and nothing else about it changed."""
-    return (prior is not None and new.state != _ACTIVE and prior.state == _ACTIVE
-            and _structure(prior)[:5] == _structure(new)[:5])
+class History(_RulesHistory):
+    """What the rules ask of the ledger's past, answered from Origin's tables."""
 
+    def __init__(self, db) -> None:
+        self.db = db
 
-#: Credentials Mantle holds or could hold: a person's access token and a delegation made for
-#: them (review 12). On these Origin takes no change to authority.
-MANTLE_HELD = ("access", "delegation")
-#: The actor kind of an entry the person makes in their own Origin session
-#: (`POST /auth/me/authority/entries`), called by the web app directly (review 12).
-ORIGIN_SESSION = "origin_session"
-SESSION_ONLY = ("is made in the person's Origin session (POST /auth/me/authority/entries), never "
-                "on a token Mantle holds")
+    def derived_owner(self, node_id: str) -> Optional[str]:
+        return derived_owner(self.db, node_id)
 
+    def last_link(self, provider: str, subject: str):
+        return _last_link(self.db, provider, subject)
 
-def _session_only(what: str) -> "EntryRefused":
-    return EntryRefused(f"{what} {SESSION_ONLY}")
+    def link_adder_shares(self, rc: "Reach", src: str, dst: str) -> bool:
+        return _link_adder_shares(rc, self.db, src, dst)
 
+    def last_creation_parent(self, node: str) -> Optional[str]:
+        return _last_creation_parent(self.db, node)
 
-def _held_grant_allowed(rc: Reach, ctx: Context, prior: Optional[Grant], new: Grant) -> bool:
-    """What a token Mantle holds may still do to a grant: the creator's own creation grant on
-    what they created in this batch, and an allow grant retired on a resource already deleted at
-    Origin (review 15), which is bookkeeping: the resource opens nothing for anyone. Neither gives
-    anyone anything. A deny is never lifted on a token Mantle holds."""
-    if prior is None and new.grantee_id == ctx.actor and _creation_grant(rc, ctx, new):
-        return True
-    return (_retires_unchanged(prior, new) and prior.effect != "deny"
-            and rc.gone(new.resource_id))
+    def non_person_principal(self, principal: str) -> str:
+        return non_person_principal(self.db, principal)
+
+    def created_in_batch(self, node: str, batch: str, actor: str) -> Optional[str]:
+        if self.db is None:
+            return None
+        made = self.db.get(AuthorityNode, node)
+        if made is None:
+            return None
+        # The entry that brought the node into being, and nothing that merely restates it.
+        row = self.db.get(AuthorityEntry, made.seq)
+        if (row is None or row.batch != batch or row.actor != actor or row.bootstrap
+                or row.compensates is not None):
+            return None
+        b = json.loads(row.body)
+        if row.kind == "root" and b.get("principal_id") == node:
+            return "root"
+        if row.kind == "edge.add" and b.get("dst") == node and b.get("origin"):
+            return "edge"
+        return None
 
 
 #: Names the authority manifest anchors as the platform's own services, never as a grantee.
 _PLATFORM_SERVICES = frozenset({"origin", "mantle", "chorus"})
 
 
-def _known_server(name: str) -> bool:
-    """A persona or platform server Origin knows: one of its personas, or a name its authority
-    manifest anchors (review 14). `agience-server-<anything>` names no one."""
-    from origin import config
-    if name in getattr(config, "PERSONA_AUDIENCES", ()):
-        return True
-    try:
-        from origin.authority_trust import get_authority_manifest
-        anchors = getattr(get_authority_manifest(), "trust_anchors", {}) or {}
-    except Exception:  # noqa: BLE001 — no manifest loaded: only the configured personas
-        return False
-    # The platform's own services are anchored too, and are no one's grantee (review 15).
-    return bool(name) and name not in _PLATFORM_SERVICES and name in anchors
+class Platform(_RulesPlatform):
+    """The platform facts the rules read, answered from Origin's config and identity."""
+
+    def known_server(self, name: str) -> bool:
+        """A persona or platform server Origin knows: one of its personas, or a name its authority
+        manifest anchors (review 14). `agience-server-<anything>` names no one."""
+        from origin import config
+        if name in getattr(config, "PERSONA_AUDIENCES", ()):
+            return True
+        try:
+            from origin.authority_trust import get_authority_manifest
+            anchors = getattr(get_authority_manifest(), "trust_anchors", {}) or {}
+        except Exception:  # noqa: BLE001 — no manifest loaded: only the configured personas
+            return False
+        # The platform's own services are anchored too, and are no one's grantee (review 15).
+        return bool(name) and name not in _PLATFORM_SERVICES and name in anchors
+
+    def platform_user_id(self) -> str:
+        from origin import config
+        return config.AGIENCE_PLATFORM_USER_ID
+
+    def system_principal_id(self) -> Optional[str]:
+        from origin import service_identity
+        return service_identity.get_system_principal_id()
+
+    def instance_namespace(self):
+        from origin import service_identity
+        return service_identity.get_instance_namespace()
+
+    def custody_refusal(self) -> Optional[str]:
+        from origin.services import custody_plane
+        return custody_plane.custody_refusal()
 
 
-def _grantee_exists(rc: Reach, new: Grant) -> bool:
-    """A grant names someone Origin knows (n1b): a person, the platform system principal, a
-    persona server, or the commons for Read. An invite names a claim token's hash and is
-    exempt; so is a deny on a principal no longer here."""
-    if new.grantee_type != "user":
-        return True
-    gid = str(new.grantee_id)
-    if rc.r.is_person(gid):
-        return True
-    from origin import service_identity
-    if gid == (service_identity.get_system_principal_id() or ""):
-        return True
-    if gid.startswith("agience-server-") and _known_server(gid[len("agience-server-"):]):
-        return True
-    if gid == "public" and new.actions <= frozenset({"read"}):
-        return True
-    return False
-
-
-#: A grant held by an artifact (FR-007): the artifact (`grantee_id`) holds the grant's actions on
-#: the resource (`resource_id`). It opens nothing in a person's reach. Origin reads it when a
-#: parent exchanges for a child's token: the parent must hold Invoke on the child
-#: (`held_artifact_grant`), and the child's token reaches what the child holds (`held_reach`).
-ARTIFACT_GRANTEE = "artifact"
-#: What an artifact may hold on another: never delete, evict, share or admin.
-ARTIFACT_ACTIONS = AGENT_WINDOW_ACTIONS
-
-
-def _decide_artifact_grant(rc: Reach, ctx: Context, prior: Optional[Grant],
-                           new: Grant) -> Optional[str]:
-    """An artifact's grant on another artifact (the child, here): made in the person's Origin
-    session, allow only, of actions in `ARTIFACT_ACTIONS`, by one who reaches each of them on the
-    child and Update on the parent. It is retired by whoever made it, by Admin on the child, or
-    by Update on the parent."""
-    actor, child, parent = ctx.actor, new.resource_id, str(new.grantee_id)
-    if ctx.kind not in (ORIGIN_SESSION, ORIGIN_PAGE):
-        raise _session_only("an artifact's grant")
-    if not new.actions or not new.actions <= ARTIFACT_ACTIONS or new.effect != "allow":
-        raise EntryRefused("an artifact holds create, read, update, invoke or add on another, "
-                           "allow only", 400)
-    if parent == child:
-        raise EntryRefused("an artifact holds no grant on itself", 400)
-    if prior is not None and new.state != _ACTIVE:
-        if actor == prior.created_by:
-            return "the grant's maker retires it"
-        if rc.gone(child) or rc.gone(parent):
-            return "retired on an artifact deleted at Origin"
-        if rc.has_any_action(actor, child, "admin") or rc.reaches(actor, parent, "update"):
-            return "admin on the child, or update on the parent, retires it"
-        raise EntryRefused("an artifact's grant is retired by its maker, admin on the child, "
-                           "or update on the parent")
-    if not _seen(rc, parent) or rc.gone(parent):
-        raise EntryRefused("the parent artifact is unknown to Origin's replica", 409)
-    for action in sorted(new.actions):
-        if not rc.reaches(actor, child, action):
-            raise EntryRefused(f"the actor holds no {action} on the child")
-    if not rc.reaches(actor, parent, "update"):
-        raise EntryRefused("the actor holds no update on the parent")
-    return "the actions on the child and update on the parent"
+install_platform(Platform())
+install_history(History)
 
 
 def held_artifact_grant(db: Session, parent: str, child: str):
@@ -891,214 +447,6 @@ def held_reach(db: Session, rc: Reach, person: str, parent: str, child: str) -> 
     return {rid: sorted(acts) for rid, acts in sorted(out.items())}
 
 
-def _decide_grant(rc: Reach, ctx: Context, b: dict) -> Optional[str]:
-    actor = ctx.actor
-    new = _grant_from_body(b)
-    prior = rc.r.grant(new.id)
-    if new.grantee_type == "grant" and not ctx.bootstrap:
-        # A key's member: made with the key, on Origin's own page, by the person who minted it,
-        # on an active key. Who may grant it on the resource is decided below, as for any grant.
-        key = getattr(rc.r, "key", lambda _k: None)(str(new.grantee_id))
-        if ctx.kind != ORIGIN_PAGE:
-            raise EntryRefused("a key and what it carries are made at Origin's own page "
-                               "(POST /auth/me/keys)")
-        if key is None or key["created_by"] != actor:
-            raise EntryRefused("a key's members are added by the person who minted it")
-        if key["state"] != _ACTIVE and new.state == _ACTIVE and (
-                prior is None or prior.state != _ACTIVE):
-            raise EntryRefused("a revoked key carries nothing new", 409)
-    if not ctx.bootstrap and _seen(rc, new.resource_id) and rc.gone(new.resource_id):
-        # Deleted at Origin (review 15): nothing is granted on it again. A grant on it may be
-        # retired as bookkeeping, except a deny on a token Mantle holds: that is answered as
-        # unchanged and stays, holding nothing open since the resource opens for no one.
-        if not _retires_unchanged(prior, new):
-            raise EntryRefused("the resource was deleted at Origin; nothing is granted on it", 409)
-        if prior.effect == "deny" and ctx.kind in MANTLE_HELD:
-            return None
-    # A withdrawal undoes Mantle's own failed write, bound to that entry's actor, credential and
-    # window and decided again against what the actor holds now; an entry made in the session is
-    # confirmed when appended and is never withdrawn.
-    if ctx.kind in MANTLE_HELD and not ctx.bootstrap and ctx.compensates is None and not (
-            prior is not None and _structure(prior) == _structure(new)):
-        if not _seen(rc, new.resource_id) or not _held_grant_allowed(rc, ctx, prior, new):
-            what = "an invite" if new.grantee_type == "invite" else (
-                "a deny" if new.effect == "deny" or (prior and prior.effect == "deny")
-                else "a grant")
-            raise _session_only(what)
-    if (prior is None and not ctx.bootstrap and new.state == _ACTIVE
-            and not _grantee_exists(rc, new)):
-        raise EntryRefused(f"the grantee {new.grantee_id!r} does not exist")
-    if prior is not None:
-        if (prior.resource_id, prior.grantee_id, prior.grantee_type) != (
-                new.resource_id, new.grantee_id, new.grantee_type):
-            raise EntryRefused("a grant's resource and grantee do not change", 409)
-        if (prior.target_kind, prior.target_digest, prior.max_claims) != (
-                new.target_kind, new.target_digest, new.max_claims):
-            raise EntryRefused("an invite's target and claim limit do not change", 409)
-        if _structure(prior) == _structure(new):
-            return None
-    resource = new.resource_id
-    if not _seen(rc, resource):
-        if ctx.bootstrap:
-            return "bootstrap"
-        raise EntryRefused("the resource is unknown to Origin's replica; it comes into being "
-                           "only by its own root or creation edge")
-    if ctx.bootstrap:
-        return "bootstrap"
-    if new.grantee_type == ARTIFACT_GRANTEE:
-        return _decide_artifact_grant(rc, ctx, prior, new)
-    widening = _widens(prior, new)
-    # A deny is changed only by Admin on the resource, whoever issued it (architecture §51:
-    # created_by grants nothing), and never on a token Mantle holds (review 15); a background
-    # delegation changes none. One on a resource deleted at Origin is retired in the session.
-    if prior is not None and (prior.effect == "deny" or new.effect == "deny"):
-        if ctx.kind == ORIGIN_SESSION and _retires_unchanged(prior, new) and rc.gone(resource):
-            return "a deny retired on a resource deleted at Origin"
-        if ctx.kind != "background" and rc.has_any_action(actor, resource, "admin"):
-            return "admin on the resource changes a deny"
-        raise EntryRefused("a deny is changed only by Admin on the resource")
-    if ctx.kind == "background":
-        # The system principal's revocations (a peer's, an erasure's) must land under
-        # enforcement. A narrowing never widens reach, so it is safe for confidentiality.
-        if widening or (prior is None and new.effect == "deny"):
-            raise EntryRefused("a background delegation does not issue or widen a grant")
-        return "a narrowing by the system principal"
-
-    if not widening:
-        if prior is not None and new.state != _ACTIVE and prior.state == _ACTIVE:
-            if actor == prior.grantee_id:
-                return "the grantee gives up their own grant"
-            if rc.gone(resource):
-                return "retired on a resource deleted at Origin"
-            if prior.grantee_type == "invite":
-                if rc.has_any_action(actor, resource, "share", "admin"):
-                    return "share or admin on the resource closes an invite"
-                if prior.max_claims is not None and rc.r.claims_of(prior.id) >= prior.max_claims:
-                    return "records that the invite is spent, as Origin counted"
-                # FR-004: the person an invite names declines it, in their own Origin session.
-                if (ctx.kind == ORIGIN_SESSION and prior.target_kind in ("user_id", "email")
-                        and new.state == "retired" and _target_or_none(rc, actor, prior)):
-                    return "the invite's target declines it"
-                raise EntryRefused("an invite is closed by share or admin on the resource")
-    created = _creation_grant(rc, ctx, new)
-    if created:
-        return created
-    # `grants_router`: an invite needs share or admin; a direct grant, or any change to one,
-    # needs admin.
-    needs = ("share", "admin") if new.grantee_type == "invite" else ("admin",)
-    if new.effect == "deny" and (prior is None or prior.effect != "deny"):
-        needs = ("admin",)                   # a deny is an admin's, whoever issued the grant
-    named = " or ".join(needs)
-    refusal = EntryRefused(f"the actor holds no {named} on the resource")
-    if rc.has_any_action(actor, resource, *needs):
-        # The clamp bounds what a grant hands out (`clamp_grant_to_issuer`), so it applies to a
-        # change that widens; a narrowing (a revocation) carries what it already carried.
-        wider = sorted(new.actions - rc.effective_actions(actor, resource))
-        if not (widening and new.effect == "allow" and wider):
-            return f"{named} on the resource"
-        refusal = EntryRefused(f"the grant carries {wider}, which the actor does not hold on "
-                               f"the resource")
-    # A claim is open to anyone the invite names, whatever else they hold.
-    if (prior is None and new.grantee_type == "user" and new.grantee_id == actor
-            and new.state == _ACTIVE and new.effect == "allow"):
-        why = _claim(rc, ctx, new)
-        if why:
-            return why
-    raise refusal
-
-
-def _wider_mask(prior: Optional[list], new: Optional[list]) -> bool:
-    p = Mask.from_propagate(prior).actions
-    n = Mask.from_propagate(new).actions
-    return not n <= p
-
-
-def _decide_edge_add(rc: Reach, ctx: Context, b: dict) -> Optional[str]:
-    actor = ctx.actor
-    src, dst = b["src"], b["dst"]
-    prior = rc.r.edge(src, dst)
-    want = {"origin": b["origin"], "propagate": b["propagate"]}
-    if prior is not None and bool(prior["origin"]) == bool(want["origin"]) and _same_mask(
-            prior["propagate"], want["propagate"]):
-        return None                  # a restatement: compared as masks, not encodings
-    if not ctx.bootstrap and any(_seen(rc, n) and rc.gone(n) for n in (src, dst)):
-        raise EntryRefused("a node deleted at Origin takes no edge, in or out", 409)
-    if prior is not None and prior["origin"] and not want["origin"]:
-        # A demotion would delete the member at Origin without charging its root (review 30,
-        # F1): a creation edge is removed, never demoted, by bootstrap too.
-        raise EntryRefused("a creation edge is removed, never demoted", 403)
-    if ctx.bootstrap and b["origin"] and _seen(rc, dst) and rc.gone(dst):
-        raise EntryRefused("a node deleted at Origin takes no creation edge, by bootstrap "
-                           "either", 409)
-    if prior is not None and ctx.kind in MANTLE_HELD and not ctx.bootstrap:
-        raise _session_only("a change to what an edge conducts")
-    if b["origin"]:
-        parent = rc.origin_parent(dst)
-        if parent is not None and parent[0] != src:
-            raise EntryRefused("the member already has its creation edge; a move is secondary "
-                               "containment", 409)
-    if ctx.bootstrap:
-        if b["origin"] and prior is None and rc.r.is_person(dst):
-            raise EntryRefused("a creation edge cannot claim a person's id, by bootstrap either")
-        return "bootstrap"
-    if ctx.kind == "background":
-        if (prior is not None and not (want["origin"] and not prior["origin"])
-                and not _wider_mask(prior["propagate"], want["propagate"])):
-            return "a narrowing by the system principal"
-        raise EntryRefused("a background delegation does not add or widen an edge")
-    if not _seen(rc, src):
-        raise EntryRefused("the collection is unknown to Origin's replica")
-    may_add = rc.reaches(actor, src, "create") or rc.reaches(actor, src, "add")
-    if prior is None:
-        if b["origin"]:
-            if _seen(rc, dst):
-                raise EntryRefused("an existing id has its creation once; a creation edge "
-                                   "cannot claim it")
-            if rc.r.is_person(dst):
-                raise EntryRefused("a creation edge cannot claim a person's id")
-            if _derived_for_another(ctx, dst):
-                raise EntryRefused("this id is derived from another person's id; only that "
-                                   "person creates it")
-        elif not _seen(rc, dst):
-            raise EntryRefused("the member is unknown to Origin's replica")
-        if may_add:
-            return "create or add reaching the collection"
-        raise EntryRefused("the actor reaches the collection for neither create nor add")
-    if want["origin"] and not prior["origin"]:
-        raise EntryRefused("secondary containment does not become a creation edge")
-    # What an existing edge conducts decides who reaches everything below it: changing it,
-    # wider or narrower, is Admin's on the collection (architecture §51: Add is intake, Evict
-    # removes the edge; neither rewrites another member's mask).
-    if rc.has_any_action(actor, src, "admin"):
-        return "admin on the collection changes what the edge conducts"
-    raise EntryRefused("changing what an edge conducts needs admin on the collection")
-
-
-def _decide_edge_remove(rc: Reach, ctx: Context, b: dict) -> Optional[str]:
-    actor = ctx.actor
-    src, dst = b["src"], b["dst"]
-    if rc.r.edge(src, dst) is None:
-        return None
-    if ctx.bootstrap:
-        return "bootstrap"
-    if ctx.kind == "background":
-        return "a removal by the system principal"
-    if rc.gone(src) or rc.gone(dst):
-        return "what is left of a node deleted at Origin goes with it"
-    if rc.r.edge(src, dst).get("origin"):
-        # Removing a creation edge deletes the member at Origin (review 15), so it is Delete's,
-        # or Admin's on the collection; Evict alone removes a secondary edge (architecture §51).
-        if rc.reaches(actor, dst, "delete") or rc.has_any_action(actor, src, "admin"):
-            return "delete reaching the member (or admin on the collection) deletes it"
-        raise EntryRefused("removing a creation edge deletes the member: it needs delete "
-                           "reaching the member, or admin on the collection; evict removes only a "
-                           "secondary edge")
-    if (rc.reaches(actor, src, "evict") or rc.has_any_action(actor, src, "admin")
-            or rc.reaches(actor, dst, "delete")):
-        return "evict (or admin) on the collection, or delete on the member"
-    raise EntryRefused("the actor may neither evict from the collection nor delete the member")
-
-
 #: The ids Mantle derives from a person's id for what first sign-in makes (`user_provisioning`,
 #: `events.observation`): their card, their own card beside an old one, their Inbox, and their
 #: observations container. Registered, or created by an edge, only by that person.
@@ -1116,17 +464,10 @@ def _decide_edge_remove(rc: Reach, ctx: Context, b: dict) -> Optional[str]:
 DERIVED_URL_FORMS = ("agience://person/{p}", "agience://person/{p}/own",
                      "agience://workspace/inbox/{p}", "agience://observations/{p}")
 _EMBER_NS = uuid.uuid5(uuid.NAMESPACE_DNS, "ember.agience.ai")
-_IDENTITY_NS = uuid.uuid5(uuid.NAMESPACE_DNS, "artifact-identity.mantle.agience.ai")
 WELL_KNOWN_IDENTITY_KEYS = ("ember:memory",)
 SEED_NAMESPACES = ("user", "agience", "platform")
 _derived_cache: Dict[str, str] = {}
 _derived_people: set = set()
-
-
-def memory_collection_id(person: str) -> str:
-    """The person's Ember memory collection: Mantle's identity id for (person, `ember:memory`)
-    (`services.artifact_identity`)."""
-    return str(uuid.uuid5(_IDENTITY_NS, f"{person}\nember:memory"))
 
 
 def derived_ids(person: str, *, email: Optional[str] = None) -> List[str]:
@@ -1186,205 +527,14 @@ def _squat_alert(db: Session, node: str, person: str) -> None:
     db.commit()
 
 
-def _derived_for_another(ctx: "Context", node_id: str) -> Optional[str]:
-    owner = derived_owner(getattr(ctx, "db", None), node_id)
-    return owner if owner is not None and owner != ctx.actor else None
-
-
-def _decide_root(rc: Reach, ctx: Context, b: dict) -> Optional[str]:
-    actor = ctx.actor
-    principal, root = b["principal_id"], b["root_id"]
-    prior = rc.r.root_entry(principal)
-    if prior is not None:
-        if prior["root_id"] == root:
-            return None
-        raise EntryRefused("this key principal is registered under another root", 409)
-    if rc.r.node(principal) is not None and rc.gone(principal):
-        # Deleted at Origin (review 16): registering it as a root would not bring it back, and
-        # it is no one's to register.
-        raise EntryRefused("this node was deleted at Origin; it is not registered as a root", 409)
-    walked = rc.root_of(principal)
-    if walked != root:
-        raise EntryRefused(f"Origin's replica walks {principal!r} to another root", 409)
-    if ctx.bootstrap:
-        if rc.r.is_person(principal) and root != principal:
-            raise EntryRefused("a person's key roots to that person, by bootstrap either")
-        return "bootstrap"
-    if rc.r.is_person(principal) and actor != principal:
-        raise EntryRefused("a person's own key is registered only by that person")
-    if _derived_for_another(ctx, principal):
-        raise EntryRefused("this id is derived from another person's id; only that person "
-                           "registers it")
-    node = rc.r.node(principal)
-    if node is None:
-        # The creation the store recorded for this id: made by this actor, just now.
-        made = (ctx.proof or {}) if isinstance(ctx.proof, dict) else {}
-        if not rc.r.is_person(principal):
-            try:
-                when = parse_time(made.get("created_at"))
-            except (ValueError, TypeError):
-                when = None
-            now = datetime.now(timezone.utc)
-            if (made.get("created_by") != actor or when is None
-                    or not now - timedelta(minutes=ROOT_FRESHNESS_MINUTES) <= when
-                    <= now + timedelta(minutes=1)):
-                raise EntryRefused("a new key principal is registered with its creation: by its "
-                                   "creator, freshly minted")
-        return "a new key principal, by its creator"
-    if rc.has_any_action(actor, principal, "admin") or _created_in_batch(ctx, principal):
-        return "admin on it, or its creation in this batch, registers its root"
-    raise EntryRefused("this id was brought into being by someone else")
-
-
-def _decide_retired_drop_key(rc: Reach, ctx: Context, b: dict) -> Optional[str]:
-    """A drop key is not part of the authority model (John, 2026-11-03): writing without reading
-    is a grant with Add and nothing else, and sealing what is added to the collection's readers is
-    Mantle's key material, which Origin never stores or co-signs."""
-    raise EntryRefused("a drop key is not an authority entry: write-without-read is a grant with "
-                       "Add and nothing else", 400)
-
-
-def _decide_root_retire(rc: Reach, ctx: Context, b: dict) -> Optional[str]:
-    raise EntryRefused("a root or node is retired only by the operator, through the console")
-
-
-def _job_scope(rc: Reach, actor: str, principal: str, collections: list) -> bool:
-    """May `actor` grant (or revoke) a job over `principal` and `collections`? The person whose
-    key it is, for their own master key; Admin on a collection, for that collection's key and for
-    each collection listed. Never by `created_by` (architecture §51)."""
-    from origin.services.authority_reach import collection_key_collection
-
-    own = collection_key_collection(principal)
-    if own is not None:
-        needs = {own, *collections}
-    elif principal == actor and rc.r.is_person(actor):
-        needs = set(collections)
-    elif _a_root(rc, principal):
-        # A root's own master key, which keys its legacy content: granted over by a full
-        # reader-Admin of the root only (review 28, L1), the same rule that releases the key, so a
-        # job never opens a key wider than its grantor's Read.
-        return (rc.full_reader_admin(actor, principal)[0]
-                and all(_admin_and_read(rc, actor, c) for c in collections))
-    else:
-        return False
-    return all(_admin_and_read(rc, actor, c) for c in needs)
-
-
-def _admin_and_read(rc: Reach, who: str, collection: str) -> bool:
-    """Admin on `collection`, and Read on it (review 10, R4): a job opens the collection's key,
-    and a key is a Read."""
-    return (_seen(rc, collection) and rc.has_any_action(who, collection, "admin")
-            and rc.reaches(who, collection, "read"))
-
-
-#: The actor kind of an entry Origin appends for a person at its own page, in their Origin session
-#: with a fresh step-up (`/auth/me/job-grants`): the only way a job grant is made (review 9, H2).
-ORIGIN_PAGE = "origin_page"
-
-
-def _decide_job_grant(rc: Reach, ctx: Context, b: dict) -> Optional[str]:
-    """A job grant: made by the person whose key it is or an Admin of each collection, on their
-    own credential (never a background, seed or bootstrap one), live at most
-    `JOB_GRANT_MAX_DAYS`; only revoked after, by the same rights or the operator."""
-    from origin.services import custody_plane
-
-    why_not = custody_plane.custody_refusal()
-    if why_not:
-        raise EntryRefused(why_not)
-    if ctx.kind in MANTLE_HELD:
-        raise EntryRefused("a job grant is made and revoked at Origin's own page, in the "
-                           "person's Origin session (POST /auth/me/job-grants), never on a token "
-                           "Mantle holds")
-    if ctx.kind == ORIGIN_SESSION and b["kind"] == "job_grant":
-        raise EntryRefused("a job grant is made on Origin's own page at POST /auth/me/job-grants")
-    if ctx.bootstrap or ctx.kind not in (ORIGIN_PAGE,):
-        raise EntryRefused("a job grant is made on a person's own credential")
-    prior = getattr(rc.r, "job_grant", lambda _g: None)(b["grant_id"])
-    if prior is None and ctx.kind != ORIGIN_PAGE:
-        # Mantle holds every person's access token, and a delegation is Mantle's too: neither
-        # alone may hand a background job weeks of the person's key.
-        raise EntryRefused("a job grant is made at Origin's own page, in the person's Origin "
-                           "session (POST /auth/me/job-grants)")
-    if prior is not None:
-        same = {k: prior[k] for k in ("job", "principal", "collections", "expires_at")}
-        if (same != {k: b[k] for k in same}
-                or sorted(prior.get("reach") or []) != list(b.get("reach") or [])
-                or sorted(prior.get("actions") or []) != list(b.get("actions") or [])):
-            raise EntryRefused("a job grant does not change; grant a new one", 409)
-        if prior["state"] == b["state"]:
-            return None
-        if b["state"] != "revoked":
-            raise EntryRefused("a revoked job grant stays revoked", 409)
-        if not _job_scope(rc, ctx.actor, b["principal"], b["collections"]):
-            raise EntryRefused("a job grant is revoked by the person whose key it is or an Admin "
-                               "of its collections")
-        return "the job grant is revoked"
-    if b["state"] != _ACTIVE:
-        raise EntryRefused("a new job grant is active", 400)
-    until = parse_time(b["expires_at"])
-    now = datetime.now(timezone.utc)
-    if until <= now or until > now + timedelta(days=JOB_GRANT_MAX_DAYS):
-        raise EntryRefused(f"a job grant ends in the future, within {JOB_GRANT_MAX_DAYS} days",
-                           400)
-    if not _job_scope(rc, ctx.actor, b["principal"], b["collections"]):
-        raise EntryRefused("a job grant is made by the person whose key it is, or an Admin of "
-                           "each collection it names")
-    window = is_agent_window_job(b["job"])
-    timer = is_reach_job(b["job"]) or window
-    if window != bool(b.get("actions")):
-        raise EntryRefused("an agent window's job grant names its actions, and only one does", 400)
-    if window and not set(b["actions"]) <= AGENT_WINDOW_ACTIONS:
-        raise EntryRefused("an agent window's actions are drawn from "
-                           + ", ".join(sorted(AGENT_WINDOW_ACTIONS)), 400)
-    if window and until > now + timedelta(days=AGENT_WINDOW_MAX_DAYS):
-        raise EntryRefused(f"an agent window's job grant ends within {AGENT_WINDOW_MAX_DAYS} days",
-                           400)
-    if b["job"].startswith(RUN_JOB_PREFIX) and until > now + timedelta(minutes=RUN_GRANT_MAX_MINUTES):
-        raise EntryRefused(f"a run's job grant ends within {RUN_GRANT_MAX_MINUTES} minutes", 400)
-    if timer != bool(b.get("reach")):
-        raise EntryRefused("a timer's job grant names what it reaches (reach), and only a timer's "
-                           "does", 400)
-    if timer and (b["principal"] != ctx.actor or b["collections"]):
-        raise EntryRefused("a timer's job grant is over the person's own key, and no collection",
-                           400)
-    return "a job grant within the actor's own authority"
-
-
-def _decide_key(rc: Reach, ctx: Context, b: dict) -> Optional[str]:
-    """A grant key: minted on Origin's own page in the person's session (never on a token Mantle
-    holds, nor by a key), ending within `KEY_MAX_DAYS`; it does not change after, and is revoked
-    by the person who minted it (the operator revokes any, `_decide_operator`)."""
-    if ctx.kind != ORIGIN_PAGE or ctx.bootstrap:
-        raise EntryRefused("a key is made and revoked at Origin's own page, in the person's "
-                           "Origin session (POST /auth/me/keys)")
-    prior = getattr(rc.r, "key", lambda _k: None)(b["grant_id"])
-    if prior is not None:
-        same = {k: prior.get(k) for k in ("token_hash", "hint", "name", "expires_at", "agent")}
-        if same != {k: b.get(k) for k in same}:
-            raise EntryRefused("a key does not change; mint a new one", 409)
-        if prior["state"] == b["state"]:
-            return None
-        if b["state"] != "revoked":
-            raise EntryRefused("a revoked key stays revoked", 409)
-        if prior["created_by"] != ctx.actor:
-            raise EntryRefused("a key is revoked by the person who minted it")
-        return "the key is revoked"
-    if b["state"] != _ACTIVE:
-        raise EntryRefused("a new key is active", 400)
-    if getattr(rc.r, "key_by_hash", lambda _h: None)(b["token_hash"]) is not None:
-        raise EntryRefused("that token is already a key", 409)
-    until = parse_time(b["expires_at"])
-    now = datetime.now(timezone.utc)
-    if until <= now or until > now + timedelta(days=KEY_MAX_DAYS):
-        raise EntryRefused(f"a key ends in the future, within {KEY_MAX_DAYS} days", 400)
-    return "a key the person mints for themselves"
-
-
-_DECIDE = {"grant": _decide_grant, "edge.add": _decide_edge_add,
-           "edge.remove": _decide_edge_remove, "root": _decide_root,
-           "root.confirm_empty": lambda rc, ctx, b: _operator_only(),
-           "drop_key": _decide_retired_drop_key, "root.retire": _decide_root_retire,
-           "job_grant": _decide_job_grant, "key": _decide_key}
+def _last_link(db: Session, provider: str, subject: str) -> Optional[AuthorityEntry]:
+    rows = (db.query(AuthorityEntry).filter(AuthorityEntry.kind == "link")
+            .order_by(AuthorityEntry.seq.desc()).all())
+    for row in rows:
+        b = json.loads(row.body)
+        if b.get("provider") == provider and b.get("subject") == subject:
+            return row
+    return None
 
 
 def _decide_compensation(db: Session, ctx: Context, b: dict) -> str:
@@ -1491,19 +641,47 @@ def _row_key(kind: str, b: dict) -> tuple:
     return ("edge", b["src"], b["dst"])
 
 
+#: The kinds of entry that write a replica row, and what names the row.
+_ROW_KINDS = ("grant", "key", "edge.add", "edge.remove")
+
+
+def row_key_of(kind: str, b: dict) -> Optional[str]:
+    """The replica row entry body `b` of `kind` writes, as `authority_ledger.row_key` holds it, or
+    None for a kind that writes no grant, key or edge row."""
+    if kind not in _ROW_KINDS:
+        return None
+    try:
+        return "\n".join(_row_key(kind, b))
+    except (KeyError, TypeError):
+        return None
+
+
+def edge_dst_of(kind: str, b: dict) -> Optional[str]:
+    """An edge entry's `dst`, as `authority_ledger.edge_dst` holds it; None for any other entry."""
+    if kind in ("edge.add", "edge.remove") and isinstance(b.get("dst"), str):
+        return b["dst"]
+    return None
+
+
+def _before_on_row(db: Session, key: str, kinds: tuple, before_seq: int):
+    """The newest entry of `kinds` before `before_seq` that wrote row `key`: one indexed read."""
+    return (db.query(AuthorityEntry)
+            .filter(AuthorityEntry.row_key == key, AuthorityEntry.seq < before_seq,
+                    AuthorityEntry.kind.in_(kinds))
+            .order_by(AuthorityEntry.seq.desc()).first())
+
+
 def prior_state(db: Session, row: AuthorityEntry) -> dict:
     """What withdrawing entry `row` restores: its row as the entry before it on that row left it
     (every entry's body is the row's whole state, a withdrawal's included), or, when `row` brought
-    the row into being, its absence: a grant retired, an edge removed."""
+    the row into being, its absence: a grant retired, an edge removed. One indexed read, however
+    long the ledger is."""
     b = json.loads(row.body)
     key = _row_key(row.kind, b)
     kinds = ("grant",) if key[0] == "grant" else ("edge.add", "edge.remove")
-    for prev in (db.query(AuthorityEntry).filter(AuthorityEntry.seq < row.seq,
-                                                 AuthorityEntry.kind.in_(kinds))
-                 .order_by(AuthorityEntry.seq.desc())):
-        pb = json.loads(prev.body)
-        if _row_key(prev.kind, pb) == key:
-            return normalise(pb)
+    prev = _before_on_row(db, "\n".join(key), kinds, row.seq)
+    if prev is not None:
+        return normalise(json.loads(prev.body))
     if key[0] == "grant":
         return normalise({**b, "state": "retired"})
     return {"kind": "edge.remove", "src": b["src"], "dst": b["dst"]}
@@ -1579,7 +757,8 @@ def entries_by_credential(db: Session, credential_ref: Optional[str], since, unt
 
 def _last_creation_parent(db: Session, node: str) -> Optional[str]:
     """The `src` of the last creation edge (`edge.add`, origin) the ledger added into `node`."""
-    for row in (db.query(AuthorityEntry).filter(AuthorityEntry.kind == "edge.add")
+    for row in (db.query(AuthorityEntry).filter(AuthorityEntry.edge_dst == node,
+                                                AuthorityEntry.kind == "edge.add")
                 .order_by(AuthorityEntry.seq.desc())):
         b = json.loads(row.body)
         if b.get("dst") == node and b.get("origin"):
@@ -1596,14 +775,8 @@ def restore_creation_edge(db: Session, seq: int, operator_id: str, ref: str) -> 
     if row is None or row.kind != "edge.remove":
         raise EntryRefused(f"entry {seq} is not an edge removal", 400)
     b = json.loads(row.body)
-    prior = None
-    for prev in (db.query(AuthorityEntry).filter(AuthorityEntry.seq < row.seq,
-                                                 AuthorityEntry.kind == "edge.add")
-                 .order_by(AuthorityEntry.seq.desc())):
-        pb = json.loads(prev.body)
-        if pb.get("src") == b["src"] and pb.get("dst") == b["dst"]:
-            prior = pb
-            break
+    prev = _before_on_row(db, "\n".join(("edge", b["src"], b["dst"])), ("edge.add",), row.seq)
+    prior = json.loads(prev.body) if prev is not None else None
     if prior is None or not prior.get("origin"):
         raise EntryRefused(f"entry {seq} did not remove a creation edge", 400)
     holders = db.query(AuthorityEdge).filter(AuthorityEdge.dst == b["dst"])
@@ -1625,18 +798,6 @@ def _link_adder_shares(rc: Reach, db: Session, src: str, dst: str) -> bool:
     row = db.get(AuthorityEdge, (src, dst))
     adder = (row.added_by or "") if row is not None else ""
     return bool(adder) and any(rc.reaches(adder, dst, a) for a in LINK_CONDUCTS_ON)
-
-
-def _conducts_existing_link(rc: Reach, ctx: "Context", b: dict) -> bool:
-    """The operator's second widening (John, 2026-11-15): an existing link (not a creation edge)
-    stored with the empty mask conducts everything, when the person who added it holds Share (or
-    Admin) on what it links. Nothing else about the edge changes."""
-    if b["origin"] or b["propagate"] is not None or ctx.db is None:
-        return False
-    prior = rc.r.edge(b["src"], b["dst"])
-    if prior is None or prior["origin"] or not _same_mask(prior["propagate"], []):
-        return False
-    return _link_adder_shares(rc, ctx.db, b["src"], b["dst"])
 
 
 def links_to_conduct(db: Session) -> tuple:
@@ -1739,17 +900,18 @@ def _held_for_tests(grant_id: str) -> bool:
     return grant_id in (getattr(fixtures, "HELD_FOR_TESTS", None) or ())
 
 
-def grant_still_held(db: Session, row) -> bool:
+def grant_still_held(db: Session, row, *, rc: Optional[Reach] = None) -> bool:
     """Does the job grant's grantor still hold what it was granted under? The platform's own
     grant: the platform principal holds Admin on every collection it names. A person's: the grantor
     is an active person and still the key's own person, or Admin on each collection (review 9,
-    M5). Checked when a delegation is minted and when one is used."""
+    M5). Checked when a delegation is minted and when one is used. `rc`: a reach the caller
+    already built for this request; None builds one."""
     from origin import service_identity
     from origin.models.person import Person
 
     if _held_for_tests(row.grant_id):
         return True
-    rc = reach(db)
+    rc = rc or reach(db)
     cols = json.loads(row.collections or "[]")
     system = service_identity.get_system_principal_id()
     if system and row.principal == system:
@@ -1872,15 +1034,16 @@ def _key_body(v: dict, state: str) -> dict:
 def page_mint_key(db: Session, person_id: str, *, name: str, expires_at: str, members: list,
                   agent: Optional[str] = None) -> dict:
     """A grant key the person mints at Origin's own page (their session and a step-up, checked by
-    the route): the key, then one grant per member (`{resource_id, actions}`), each decided as any
-    grant of theirs (Admin on the resource, nothing they do not hold). A member refused revokes
+    the route): the key, then one grant per member (`{resource_id, actions, name?}`), each decided
+    as any grant of theirs (Admin on the resource, nothing they do not hold). A member's name is
+    the role it gives the key there (a queue's role, say). A member refused revokes
     the key before the refusal is raised, so no half-made key is left live. Returns the receipt
     and the raw token, which is shown once and stored nowhere."""
     if not isinstance(members, list) or not members or len(members) > 64:
         raise EntryRefused("a key carries 1 to 64 members", 400)
     for m in members:
-        if not isinstance(m, dict) or set(m) - {"resource_id", "actions"}:
-            raise EntryRefused("a member is {resource_id, actions}", 400)
+        if not isinstance(m, dict) or set(m) - {"resource_id", "actions", "name"}:
+            raise EntryRefused("a member is {resource_id, actions, name?}", 400)
     # What would refuse a member for what it names is refused before the key is written, so a
     # refused mint leaves nothing behind (2026-11-14, 71/test: one left a live key with no member).
     rc = reach(db)
@@ -1905,7 +1068,9 @@ def page_mint_key(db: Session, person_id: str, *, name: str, expires_at: str, me
                             "grantee_type": "grant", "resource_id": m.get("resource_id"),
                             "actions": m.get("actions"), "effect": "allow", "state": _ACTIVE,
                             "expires_at": normalise(body)["expires_at"], "target": None,
-                            "max_claims": None}, actor=actor, batch=batch)
+                            "max_claims": None,
+                            **({"name": m["name"]} if m.get("name") is not None else {})},
+                       actor=actor, batch=batch)
             batch = r.get("batch", batch)
     except Exception:
         # Any member refused, for any reason: the key goes with it, so none is left live.
@@ -1930,7 +1095,8 @@ def person_keys(db: Session, person_id: str) -> list:
         v = key_view(row)
         v.pop("token_hash")
         v["members"] = [{"resource_id": g.resource_id, "actions": g.actions.split(",")
-                         if g.actions else [], "state": g.state}
+                         if g.actions else [], "state": g.state,
+                         **({"name": g.name} if g.name else {})}
                         for g in db.query(AuthorityGrant).filter(
                             AuthorityGrant.grantee_id == row.grant_id,
                             AuthorityGrant.grantee_type == "grant")]
@@ -1962,31 +1128,6 @@ def revoke_person_job_grants(db: Session, person_id: str) -> int:
                submitted_jti=f"sign-out:{person_id}")
         n += 1
     return n
-
-
-#: The one job the operator grants over a principal other than the platform system principal: the
-#: split of a non-person principal's whole master key (review 26, H1). No person ever acts as the
-#: platform user, the system principal or a persona's principal on their own credential, so no
-#: call splits their keys; the split pass does, under this grant.
-NON_PERSON_CUSTODY_JOB = "platform.custody"
-
-
-def platform_principals() -> frozenset:
-    """The platform's own key principals, which no one acts as on their own credential: the
-    platform user, the platform system principal, and each persona's server principal
-    (`agience-server-<persona>`)."""
-    from prism.trust.service_identity import SERVER_DELEGATION_SIGNERS
-    from prism.trust.use_verdict import SERVER_PREFIX
-
-    from origin import config, service_identity
-
-    # Every service that holds a server delegation of its own, Crystal included (review 30, I1).
-    out = {config.AGIENCE_PLATFORM_USER_ID,
-           *(SERVER_PREFIX + p for p in SERVER_DELEGATION_SIGNERS)}
-    system = service_identity.get_system_principal_id()
-    if system:
-        out.add(system)
-    return frozenset(out)
 
 
 def non_person_principal(db: Session, principal: str) -> str:
@@ -2243,16 +1384,6 @@ def principal_kind(rc: "Reach", principal: str) -> str:
     return "unknown"
 
 
-def _a_root(rc: "Reach", principal: str) -> bool:
-    """Is `principal` a root the replica knows (no creation parent), other than a person and the
-    platform's own principals: a top-level collection or artifact."""
-    if rc.r.is_person(principal) or principal in platform_principals():
-        return False
-    if rc.r.root_entry(principal) is None and rc.r.node(principal) is None:
-        return False
-    return rc.origin_parent(principal) is None
-
-
 def operator_job_grant(db: Session, *, job: str, hours: int, collections: list,
                        operator_id: str, ref: str, principal: Optional[str] = None) -> dict:
     """The operator grants a job for the platform's own principal, or `platform.custody` over a
@@ -2400,6 +1531,10 @@ def decide(db: Session, ctx: Context, body: dict) -> Optional[str]:
     `EntryRefused`."""
     b = normalise(body)
     ctx.db = db
+    if ctx.kind == LINK_CLAIM and b["kind"] != "link":
+        raise EntryRefused("a link claim makes a link entry and nothing else")
+    if b["kind"] == "link":
+        return _decide_link(reach(db), ctx, b)
     if ctx.kind == "background":
         return _decide_background(db, ctx, b)
     if ctx.compensates is not None:
@@ -2437,218 +1572,9 @@ def _decide_background(db: Session, ctx: Context, b: dict) -> Optional[str]:
     return _decide_compensation(db, ctx, b)
 
 
-def _decide_narrowed(rc: Reach, ctx: Context, b: dict) -> Optional[str]:
-    """Ember's narrowed delegation acts for its person only in its scopes (John, 2026-11-02):
-    `ember:memory` creates a member in the person's own memory collection (the creation edge and
-    the member's creation grant, in the same batch). Ember never makes the memory collection (the
-    person's own token does, at sign-in), never makes
-    or changes any other grant (sharing is the person's own act, in their own session), and never
-    opens a key."""
-    actor, kind = ctx.actor, b["kind"]
-    mid = memory_collection_id(actor)
-    memory = "ember:memory" in ctx.scopes
-    if memory and kind == "edge.add" and b["src"] == mid and b["origin"] \
-            and rc.r.edge(b["src"], b["dst"]) is None and not _seen(rc, b["dst"]) \
-            and _seen(rc, mid):
-        return _decide_edge_add(rc, ctx, b)
-    if memory and kind == "grant":
-        new = _grant_from_body(b)
-        prior = rc.r.grant(new.id)
-        parent = rc.origin_parent(new.resource_id)
-        if prior is None and new.grantee_id == actor and new.grantee_type == "user" \
-                and parent is not None and parent[0] == mid and new.resource_id != mid:
-            why = _creation_grant(rc, ctx, new)
-            if why:
-                return why
-    raise EntryRefused(f"a narrowed delegation does not make this {kind} change: it acts only "
-                       f"for its scopes {list(ctx.scopes)}, and never makes the memory "
-                       f"collection or a share")
-
-
 #: The actor kind of a persona's own delegation (`use_verdict.verify_persona_credential`, kind
 #: `person`): the server delegation a persona calls Mantle on for its person (review 26, L5).
 PERSONA = "persona"
-
-
-def _decide_persona(rc: Reach, ctx: Context, b: dict) -> Optional[str]:
-    """A persona acts for its person on the one path a persona's routes need (review 26, L5): it
-    creates a member (a memory, a note) by its creation edge in a collection its person reaches for
-    Create or Add (`_decide_edge_add`, as for the person), and gives its person the creation grant
-    on that member in the same batch, no wider than the person's own reach plus update
-    (`_creation_grant`).
-    It also links an existing artifact into such a collection by a new link that conducts nothing
-    (the empty mask), so the link widens no one's reach; `_decide_edge_add` decides it as for the
-    person, who must reach the collection for Create or Add.
-    It makes no root, no share, no deny, no edge removal and no change to what an edge conducts,
-    and it never opens a key."""
-    kind = b["kind"]
-    if kind == "edge.add" and b["origin"] and rc.r.edge(b["src"], b["dst"]) is None             and not _seen(rc, b["dst"]):
-        return _decide_edge_add(rc, ctx, b)
-    if (kind == "edge.add" and not b["origin"] and b["propagate"] is not None
-            and _same_mask(b["propagate"], []) and rc.r.edge(b["src"], b["dst"]) is None):
-        return _decide_edge_add(rc, ctx, b)
-    if kind == "grant":
-        new = _grant_from_body(b)
-        if rc.r.grant(new.id) is None:
-            why = _creation_grant(rc, ctx, new)
-            if why:
-                return why
-    raise EntryRefused(f"a persona's delegation does not make this {kind} change: it makes only "
-                       f"a new member for its person, by its creation edge, a link that conducts "
-                       f"nothing, and its person's creation grant on it")
-
-
-def _operator_only():
-    raise EntryRefused("no one confirms a root empty any more; a charged root's key is rotated "
-                       "at step 21", 403)
-
-
-def _decide_operator(rc: Reach, ctx: "Context", b: dict) -> Optional[str]:
-    """The operator, through the console, revokes or removes. They widen reach in two cases only:
-    restoring a creation edge a removal took from a held member, and conducting an existing link
-    stored with the empty mask whose adder holds Share on what it links. They also retire a planted
-    root or node (its grants revoked and its edges removed first, as their own entries)."""
-    if b["kind"] == "root.confirm_empty":
-        raise EntryRefused("a charged root is no longer confirmed: its key is rotated at step 21 "
-                           "and opens for its own principal alone", 409)
-    if b["kind"] == "root.retire":
-        pid = b["principal_id"]
-        if rc.r.root_entry(pid) is None and rc.r.node(pid) is None:
-            return None
-        if rc.r.has_edges(pid) or any(g.state == _ACTIVE and g.effect == "allow"
-                                      for g in rc.r.grants_on(pid)):
-            raise EntryRefused("revoke its grants and remove its edges first", 409)
-        return "the operator retires a root"
-    if b["kind"] == "job_grant":
-        from origin import service_identity
-        prior = rc.r.job_grant(b["grant_id"])
-        if prior is not None:
-            if prior["state"] == b["state"]:
-                return None
-            if b["state"] == "revoked":
-                return "the operator revokes a job grant"
-            raise EntryRefused("a revoked job grant stays revoked", 409)
-        if is_reach_job(b["job"]) or is_agent_window_job(b["job"]) or b.get("reach"):
-            raise EntryRefused("a timer's job grant is the person's own, made at Origin's page")
-        system = service_identity.get_system_principal_id()
-        if (system and b["principal"] != system and b["job"] == NON_PERSON_CUSTODY_JOB
-                and not b["collections"] and ctx.db is not None):
-            # The split of a non-person principal's key (review 26, H1): never a person's or a
-            # collection's.
-            non_person_principal(ctx.db, b["principal"])
-            return "the operator grants the split of a non-person principal's key"
-        if not system or b["principal"] != system:
-            raise EntryRefused("the operator grants jobs for the platform's own principal only; "
-                               "a person or an Admin grants them over their own keys", 403)
-        missing = [c for c in b["collections"] if not _admin_and_read(rc, system, c)]
-        if missing:
-            raise EntryRefused(f"the platform principal holds no Admin and Read on {missing}: the "
-                               "operator's job grants cover only the platform's own collections",
-                               403)
-        return "the operator grants a job for the platform's own principal"
-    if b["kind"] == "key":
-        if b["state"] != "revoked":
-            raise EntryRefused("the operator only revokes a key", 403)
-        prior = getattr(rc.r, "key", lambda _k: None)(b["grant_id"])
-        if prior is not None and prior["state"] == "revoked":
-            return None
-        # One minted before the ledger is unknown here and is revoked by id alone: a revocation
-        # only narrows, and Mantle applies it to the key it holds under that id.
-        return "the operator revokes a key"
-    if b["kind"] == "edge.add":
-        # Restoring the creation edge a removal took from a member still held elsewhere, which
-        # Origin read as deleting it (2026-11-14); and conducting an existing link (2026-11-15).
-        src, dst = b["src"], b["dst"]
-        if (b["origin"] and rc.origin_parent(dst) is None and rc.r.has_edges(dst)
-                and ctx.db is not None and _last_creation_parent(ctx.db, dst) == src):
-            return "the operator restores a creation edge a removal took from a held member"
-        if _conducts_existing_link(rc, ctx, b):
-            return "the operator conducts a link whose adder holds share on what it links"
-        raise EntryRefused("the operator adds an edge only to restore the creation edge a removal "
-                           "took from a member still held elsewhere, or to conduct a link stored "
-                           "with the empty mask whose adder holds share on what it links", 403)
-    if b["kind"] == "edge.remove":
-        return None if rc.r.edge(b["src"], b["dst"]) is None else "the operator removes an edge"
-    if b["kind"] == "grant":
-        prior = rc.r.grant(b["grant_id"])
-        new = _grant_from_body(b)
-        if prior is None and new.state == _ACTIVE:
-            why = _new_account_grant(rc, ctx.actor, b) or _definitions_grant(rc, ctx.actor, b)
-            if why:
-                return why
-        if (prior is not None and ctx.retiring and prior.resource_id == ctx.retiring
-                and prior.effect == "deny" and new.state != _ACTIVE
-                and _structure_key(prior) == _structure_key(new)):
-            return "a planted deny goes with the root the operator retires"
-        if prior is None or _widens(prior, new) or _structure_key(prior) != _structure_key(new):
-            raise EntryRefused("the operator only revokes a grant here", 403)
-        return "the operator revokes a grant"
-    raise EntryRefused("the operator only revokes grants and removes edges here", 403)
-
-
-def new_accounts_receive_id(operator: str) -> str:
-    """The operator's "New accounts receive" collection. Its edges are the list: every new account
-    receives, on each member, what the edge into it conducts, within the ceiling
-    (`new_account_ceiling_id`) and what the operator itself reaches. The id is derived from the
-    operator's, so Mantle and Origin name the same collection without a setting."""
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"agience://new-accounts-receive/{operator}"))
-
-
-def new_account_ceiling_id(operator: str) -> str:
-    """The operator's "New account ceiling" collection. The edge from it into "New accounts
-    receive" is the most a new account receives on any one member: its mask bounds every edge
-    of the list. No such edge, or a ceiling someone other than the operator made, gives none."""
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"agience://new-account-ceiling/{operator}"))
-
-
-def _new_account_ceiling(rc: Reach, operator: str, coll: str) -> frozenset:
-    from origin.services.authority_reach import Mask
-    ceiling = new_account_ceiling_id(operator)
-    if (rc.r.node(ceiling) or {}).get("created_by") != operator or rc.gone(ceiling):
-        return frozenset()
-    edge = rc.r.edge(ceiling, coll)
-    if edge is None:
-        return frozenset()
-    return frozenset(Mask.from_propagate(edge.get("propagate")).actions)
-
-
-def _new_account_actions(rc: Reach, operator: str, member: str, propagate,
-                         ceiling: frozenset) -> frozenset:
-    from origin.services.authority_reach import Mask
-    edge = frozenset(Mask.from_propagate(propagate).actions) & ceiling
-    return frozenset(a for a in edge if rc.reaches(operator, member, a))
-
-
-def _new_account_list(rc: Reach, operator: str) -> list:
-    """`[(member, actions)]` in the operator's "New accounts receive" collection, or [] when
-    there is no such collection or someone other than the operator made it."""
-    coll = new_accounts_receive_id(operator)
-    if (rc.r.node(coll) or {}).get("created_by") != operator or rc.gone(coll):
-        return []
-    ceiling = _new_account_ceiling(rc, operator, coll)
-    out = []
-    for member, propagate in rc.r.children(coll):
-        acts = _new_account_actions(rc, operator, str(member), propagate, ceiling)
-        if acts and not rc.gone(str(member)):
-            out.append((str(member), acts))
-    return out
-
-
-def _new_account_grant(rc: Reach, operator: str, b: dict) -> Optional[str]:
-    """Why the operator's grant `b` is one a new account receives, or None: a person, allow, no
-    expiry, target or claim limit, on a member of the operator's "New accounts receive"
-    collection, carrying no more than `_new_account_list` gives on it."""
-    if b.get("grantee_type") != "user" or b.get("effect") != "allow":
-        return None
-    if not rc.r.is_person(str(b.get("grantee_id"))):
-        return None
-    if b.get("expires_at") or b.get("target") or b.get("max_claims") is not None:
-        return None
-    actions = frozenset(b.get("actions") or ())
-    for member, acts in _new_account_list(rc, operator):
-        if member == str(b.get("resource_id")) and actions and actions <= acts:
-            return "a grant every new account receives (the operator's New accounts receive)"
-    return None
 
 
 def _new_account_grant_id(operator: str, member: str, person_id: str) -> str:
@@ -2690,56 +1616,9 @@ def grant_new_account(db: Session, person_id: str, ref: str) -> list:
             for body in new_account_grant_bodies(db, person_id, operator)]
 
 
-#: What the operator definitions' publisher, the platform's system principal, is given on the
-#: platform operators' collection: create, and nothing more. Create does not carry read, so it
-#: reaches only what its own creation grants give it.
-DEFINITIONS_ACTIONS = frozenset({"create"})
-
-
-def platform_operators_id() -> Optional[str]:
-    """The platform operators' collection: Mantle's seed id for `platform/platform-operators` under
-    the instance namespace, or None without one."""
-    from origin import service_identity
-    ns = service_identity.get_instance_namespace()
-    return str(uuid.uuid5(ns, "platform/platform-operators")) if ns else None
-
-
 def _definitions_grant_id(operator: str, collection: str, system: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_URL,
                           f"agience://operator-definitions/{operator}/{collection}/{system}"))
-
-
-def _definitions_target(rc: Reach, operator: str) -> Optional[tuple]:
-    """(collection, system principal) when the operator made the platform operators' collection,
-    still holds create on it, and the node has a system principal; else None."""
-    from origin import service_identity
-    system = service_identity.get_system_principal_id() or ""
-    coll = platform_operators_id()
-    if not system or not coll or not operator or system == operator:
-        return None
-    if (rc.r.node(coll) or {}).get("created_by") != operator or rc.gone(coll):
-        return None
-    if not rc.reaches(operator, coll, "create"):
-        return None
-    return coll, system
-
-
-def _definitions_grant(rc: Reach, operator: str, b: dict) -> Optional[str]:
-    """Why the operator's grant `b` is the definitions publisher's, or None: the system principal,
-    allow, create alone, no expiry, target or claim limit, on the platform operators' collection
-    the operator made."""
-    target = _definitions_target(rc, operator)
-    if target is None:
-        return None
-    coll, system = target
-    if (b.get("grantee_type") != "user" or str(b.get("grantee_id")) != system
-            or str(b.get("resource_id")) != coll or b.get("effect") != "allow"):
-        return None
-    if b.get("expires_at") or b.get("target") or b.get("max_claims") is not None:
-        return None
-    if frozenset(b.get("actions") or ()) != DEFINITIONS_ACTIONS:
-        return None
-    return "the operator gives the platform's principal create on the platform operators' collection"
 
 
 def definitions_grant_body(db: Session, operator: str, rc: Optional[Reach] = None) -> Optional[dict]:
@@ -2771,16 +1650,27 @@ def grant_definitions_publisher(db: Session, ref: str) -> list:
     return [append(db, body, actor=Actor(operator, "operator", ref), submitted_jti=f"defs:{ref}")]
 
 
-def _structure_key(g) -> tuple:
-    return (g.resource_id, g.grantee_id, g.grantee_type)
-
-
 # -- applying an entry to the replica ------------------------------------------------------------
 
 def _node(db: Session, node_id: str, created_by: str, seq: int) -> None:
     if db.get(AuthorityNode, node_id) is None:
         db.add(AuthorityNode(node_id=node_id, created_by=created_by, seq=seq, member=False))
         db.flush()
+
+
+def _unmake(db: Session, node_id: str, withdrawn: int) -> None:
+    """A withdrawn creation edge leaves its node as it was before that entry: unseen when the
+    entry made it, else no member. A node left a member with no creation edge reads as deleted
+    (`Reach.gone`), and a deleted node takes no edge, so a create that lost a race at Mantle could
+    never be made again under the same id."""
+    node = db.get(AuthorityNode, node_id)
+    if node is None:
+        return
+    if node.seq == withdrawn:
+        db.delete(node)
+    else:
+        node.member = False
+    db.flush()
 
 
 def _alert_job_grant(db: Session, b: dict, seq: int, actor: str, why: str) -> None:
@@ -2985,6 +1875,7 @@ def _apply(db: Session, b: dict, seq: int, ctx: Context) -> None:
         t = b.get("target") or {}
         row.target_kind, row.target_digest = t.get("kind"), t.get("digest")
         row.max_claims = b.get("max_claims")
+        row.name = b.get("name")
         row.seq = seq
     elif kind == "edge.add":
         if ctx.bootstrap:
@@ -3014,12 +1905,16 @@ def _apply(db: Session, b: dict, seq: int, ctx: Context) -> None:
                 # committed removes nothing of the root, and charges nothing (review 31).
                 _charge(db, b["src"], seq)
             db.delete(row)
+            if row.origin and ctx.compensates is not None:
+                _unmake(db, b["dst"], int(ctx.compensates))
     elif kind == "root.confirm_empty":
         node = db.get(AuthorityNode, b["principal_id"])
         if node is not None:
             node.confirmed_empty_seq = seq
     elif kind == "drop_key":
         return                              # retired: an old entry applies nothing
+    elif kind == "link":
+        return                              # no reach: the person's identities record it
     elif kind == "job_grant":
         from origin.models.authority_ledger import AuthorityJobGrant
         row = db.get(AuthorityJobGrant, b["grant_id"])
@@ -3074,22 +1969,14 @@ def _last_seq_for(db: Session, b: dict) -> Optional[int]:
     elif kind == "job_grant":
         from origin.models.authority_ledger import AuthorityJobGrant
         row = db.get(AuthorityJobGrant, b["grant_id"])
+    elif kind == "link":
+        row = _last_link(db, b["provider"], b["subject"])
     else:
         row = None
     return row.seq if row is not None else None
 
 
 # -- hashing and co-signing -----------------------------------------------------------------------
-
-def entry_hash(*, seq: int, prev_hash: str, body: dict, actor: str, credential_kind: str,
-               credential_ref: str, bootstrap: bool, compensates: Optional[int], kid: str,
-               claimed_from: Optional[str] = None) -> str:
-    envelope = {"v": LEDGER_VERSION, "seq": seq, "prev": prev_hash, "body": body,
-                "actor": actor, "credential_kind": credential_kind,
-                "credential_ref": credential_ref, "bootstrap": bool(bootstrap),
-                "compensates": compensates, "kid": kid, "claimed_from": claimed_from}
-    return hashlib.sha256(canonical(envelope).encode("utf-8")).hexdigest()
-
 
 def _b64u(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
@@ -3103,7 +1990,7 @@ def current_kid() -> str:
 def cosign(db: Session, digest: str) -> str:
     """Origin's RS256 signature over the entry hash, and the public key recorded by kid so the
     entry still verifies after the key is rotated."""
-    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import padding
 
     from origin.key_manager import get_private_key_pem, get_public_key_pem
@@ -3111,8 +1998,15 @@ def cosign(db: Session, digest: str) -> str:
     kid = current_kid()
     if db.get(AuthoritySigningKey, kid) is None:
         db.add(AuthoritySigningKey(kid=kid, public_pem=get_public_key_pem()))
-    key = serialization.load_pem_private_key(get_private_key_pem().encode(), password=None)
+    key = _signing_key(get_private_key_pem())
     return _b64u(key.sign(digest.encode("ascii"), padding.PKCS1v15(), hashes.SHA256()))
+
+
+@functools.lru_cache(maxsize=4)
+def _signing_key(pem: str):
+    """The private key parsed from its PEM, once per PEM: a rotated key is a new PEM."""
+    from cryptography.hazmat.primitives import serialization
+    return serialization.load_pem_private_key(pem.encode(), password=None)
 
 
 def verify_cosignature(digest: str, signature: str, public_pem: str) -> bool:
@@ -3155,11 +2049,31 @@ class Actor:
     collections: tuple = ()
 
 
+def key_actor(db: Session, token: str) -> Actor:
+    """The actor of an entry Mantle submits for an agent acting on a grant key: the key's id, of
+    kind `GRANT_KEY`, found by the SHA-256 of the token against the key entry Origin holds. What
+    it may change is what its members reach, each bounded by what the key's issuer holds now and
+    by the issuer's denies (`Reach.grants`). A key Origin never minted is not
+    a credential it recognises (401); a revoked or ended one is refused (403)."""
+    from origin.models.authority_ledger import AuthorityKey
+    from prism.trust.rules import GRANT_KEY
+
+    digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    row = db.query(AuthorityKey).filter(AuthorityKey.token_hash == digest).first()
+    if row is None:
+        raise EntryRefused("a grant key Origin did not mint changes nothing here; mint it at "
+                           "Origin's own page", 401)
+    if row.state != _ACTIVE or not unexpired(row.expires_at):
+        raise EntryRefused("the grant key is revoked or has ended", 403)
+    return Actor(row.grant_id, GRANT_KEY, f"key:{row.grant_id}")
+
+
 def append(db: Session, body: dict, *, actor: Actor, submitted_jti: str = "",
            bootstrap: bool = False, proof: Optional[dict] = None,
            compensates: Optional[int] = None, window_ids: Optional[list] = None,
            batch: Optional[str] = None, submitted_by: Optional[str] = None,
-           settle: bool = False, retiring: Optional[str] = None) -> dict:
+           settle: bool = False, retiring: Optional[str] = None,
+           person_proved: bool = False) -> dict:
     """Decide, append, co-sign and apply one entry. Returns its receipt
     (`{"outcome": "appended" | "unchanged", "seq", "entry_hash", "prev_hash", "signature",
     "kid"}`; an unchanged edge removal has no seq)."""
@@ -3172,7 +2086,7 @@ def append(db: Session, body: dict, *, actor: Actor, submitted_jti: str = "",
     for _ in range(3):
         ctx = Context(actor=actor.subject, kind=actor.kind, ref=actor.ref, bootstrap=bootstrap,
                       proof=proof, compensates=compensates, batch=batch, settle=settle,
-                      retiring=retiring,
+                      retiring=retiring, person_proved=person_proved,
                       scopes=tuple(getattr(actor, "scopes", ()) or ()),
                       collections=tuple(getattr(actor, "collections", ()) or ()))
         if bootstrap:
@@ -3202,8 +2116,9 @@ def append(db: Session, body: dict, *, actor: Actor, submitted_jti: str = "",
                              # A bootstrap restates what is written; a withdrawal is final.
                              confirmed=(bool(bootstrap) or compensates is not None
                                         or actor.kind in ("operator", ORIGIN_PAGE,
-                                                          ORIGIN_SESSION)),
-                             batch=batch, submitted_by=submitted_by)
+                                                          ORIGIN_SESSION, LINK_CLAIM)),
+                             batch=batch, submitted_by=submitted_by,
+                             row_key=row_key_of(b["kind"], b), edge_dst=edge_dst_of(b["kind"], b))
         try:
             db.add(row)
             _apply(db, b, seq, ctx)           # a flush here can meet the seq clash too
@@ -3218,8 +2133,24 @@ def append(db: Session, body: dict, *, actor: Actor, submitted_jti: str = "",
         _alert(db, b, seq, actor.subject, why, bootstrap=bool(bootstrap), ref=actor.ref)
         if actor.kind == "seed" and b.get("kind") == "grant":
             _alert_seed_grant(db, b, seq, actor.ref)
-        return {**_receipt(row, "appended"), "batch": batch}
+        receipt = {**_receipt(row, "appended"), "batch": batch}
+        _settle_invite(db, b, ctx.claimed_from, actor.subject)
+        return receipt
     raise EntryRefused("the ledger head moved three times; try again", 409)
+
+
+def _settle_invite(db: Session, b: dict, claimed_from, person: str) -> None:
+    """An invite's address and its record's read, settled once an entry on it commits, whatever
+    path submitted it (`invite_settle`). The entry stands even when this fails."""
+    from origin.services import invite_settle
+    invite_id, claimed = invite_settle.invite_of(b, claimed_from)
+    if invite_id is None:
+        return
+    try:
+        invite_settle.settle(db, person, invite_id, claimed=claimed)
+    except Exception:  # the entry is committed; a cleanup failure is logged, never raised
+        db.rollback()
+        logger.exception("invite %s not settled after its entry", invite_id)
 
 
 # -- the bootstrap credential ----------------------------------------------------------------------
@@ -3285,6 +2216,7 @@ def issue_bootstrap_credential(db: Session, operator_id: str, minutes: int = 60,
     token = issue_system_delegation_token(operator_id, actor=operator_id, scope=BOOTSTRAP_SCOPE,
                                           audience="origin", ttl_seconds=minutes * 60, jti=jti,
                                           max_ttl_seconds=MAX_BOOTSTRAP_MINUTES * 60)
+    _drop_spent_lists(db)
     db.add(AuthorityBootstrapWindow(id=jti, opened_by=operator_id, expires_at=expires,
                                     ids=json.dumps(sorted(set(ids))) if ids else None))
     db.commit()
@@ -3316,12 +2248,23 @@ def bootstrap_window(db: Session, token: str) -> AuthorityBootstrapWindow:
     return db.get(AuthorityBootstrapWindow, str(jose_jwt.get_unverified_claims(token).get("jti")))
 
 
+def _drop_spent_lists(db: Session) -> None:
+    """A window that is closed or expired keeps no id list: `verify_bootstrap_credential` refuses
+    its credential before any reader looks at the list, and a seed's list runs to megabytes."""
+    now = datetime.now(timezone.utc)
+    for w in (db.query(AuthorityBootstrapWindow)
+              .filter(AuthorityBootstrapWindow.ids.isnot(None)).all()):
+        if w.closed_at is not None or _aware(w.expires_at) <= now:
+            w.ids = None
+
+
 def finish_bootstrap(db: Session, token: str) -> None:
     """The batch the credential was issued for is done: it is good for nothing more."""
     w = bootstrap_window(db, token)
     if w is not None and w.closed_at is None:
         w.closed_at = datetime.now(timezone.utc)
-        db.commit()
+    _drop_spent_lists(db)
+    db.commit()
 
 
 def close_bootstrap(db: Session) -> int:
@@ -3329,6 +2272,7 @@ def close_bootstrap(db: Session) -> int:
             .filter(AuthorityBootstrapWindow.closed_at.is_(None)).all())
     for r in rows:
         r.closed_at = datetime.now(timezone.utc)
+    _drop_spent_lists(db)
     db.commit()
     return len(rows)
 
@@ -3354,6 +2298,7 @@ def _replay_charge(rep: MemoryReplica, src: str, seq: int) -> None:
 def replay(db: Session) -> MemoryReplica:
     """The replica the ledger alone produces, applied entry by entry."""
     rep = MemoryReplica()
+    made: Dict[str, int] = {}                # node -> the entry that made it, for a withdrawal
     for row in db.query(AuthorityEntry).order_by(AuthorityEntry.seq):
         b = json.loads(row.body)
         creator = "" if row.bootstrap else row.actor
@@ -3373,6 +2318,8 @@ def replay(db: Session) -> MemoryReplica:
             rep.edges[(b["src"], b["dst"])] = {
                 "origin": b["origin"], "propagate": b["propagate"],
                 "added_by": prior["added_by"] if prior else creator}
+            if b["dst"] not in rep.nodes and (row.bootstrap or b["origin"]):
+                made[b["dst"]] = row.seq                    # this entry makes it, as `_node` does
             if row.bootstrap:
                 rep.nodes.setdefault(b["src"], {"created_by": "", "member": False})
                 rep.nodes.setdefault(b["dst"], {"created_by": "", "member": False})
@@ -3384,11 +2331,18 @@ def replay(db: Session) -> MemoryReplica:
             gone = rep.edges.pop((b["src"], b["dst"]), None)
             if gone is not None and gone.get("origin") and row.compensates is None:
                 _replay_charge(rep, b["src"], row.seq)      # charged, as `_apply` charges it
+            if gone is not None and gone.get("origin") and row.compensates is not None \
+                    and b["dst"] in rep.nodes:              # a withdrawn creation, as `_unmake`
+                if made.get(b["dst"]) == int(row.compensates):
+                    del rep.nodes[b["dst"]]
+                    made.pop(b["dst"], None)
+                else:
+                    rep.nodes[b["dst"]]["member"] = False
         elif b["kind"] == "root.confirm_empty":
             if b["principal_id"] in rep.nodes:
                 rep.nodes[b["principal_id"]] = {**rep.nodes[b["principal_id"]],
                                                 "confirmed_empty_seq": row.seq}
-        elif b["kind"] in ("drop_key", "job_grant"):
+        elif b["kind"] in ("drop_key", "job_grant", "link"):
             continue                         # no reach: the replica holds them beside it
         elif b["kind"] == "root.retire":
             rep.roots.pop(b["principal_id"], None)

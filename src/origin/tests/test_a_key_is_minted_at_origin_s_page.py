@@ -162,3 +162,50 @@ def test_a_mint_on_a_member_deleted_at_origin_leaves_no_live_key(custody_client)
     r = _mint(c, alice, members=[{"resource_id": child, "actions": ["read"]}])
     assert r.status_code >= 400 and "deleted" in r.text, r.text
     assert all(k["state"] == "revoked" for k in _keys(c, alice)), _keys(c, alice)
+
+
+def _member_rows(key_id):
+    from origin.db.session import SessionLocal
+    from origin.models.authority_ledger import AuthorityEntry, AuthorityGrant
+    with SessionLocal() as db:
+        rows = db.query(AuthorityGrant).filter(AuthorityGrant.grantee_id == key_id).all()
+        bodies = [json.loads(e.body) for e in db.query(AuthorityEntry).all()]
+    return rows, [b for b in bodies if b.get("kind") == "grant" and b.get("grantee_id") == key_id]
+
+
+def test_a_member_named_at_the_mint_carries_its_name_in_the_ledger_and_the_list(custody_client):
+    """A member's name is the role it gives the key on its resource (a queue's role): it is in
+    the member's ledger entry, so Mantle applies it with the grant, and in the person's list."""
+    c = custody_client
+    alice, _ = _people(c)
+    r = _mint(c, alice, members=[{"resource_id": alice[0], "actions": ["read", "update"],
+                                  "name": "role-triage"}])
+    assert r.status_code == 201, r.text
+    kid = r.json()["grant_id"]
+    [row], [entry] = _member_rows(kid)
+    assert row.name == "role-triage" and entry["name"] == "role-triage"
+    [k] = _keys(c, alice)
+    assert k["members"] == [{"resource_id": alice[0], "actions": ["read", "update"],
+                             "state": "active", "name": "role-triage"}]
+    assert _post(c, alice, f"{PATH}/{kid}/revoke").status_code == 200
+
+
+def test_a_member_is_named_only_by_one_who_may_grant_it(custody_client):
+    """A key never carries a role its maker could not give: a name on a resource the person holds
+    no Admin on is refused, and no live key is left."""
+    c = custody_client
+    alice, bob = _people(c)
+    r = _mint(c, alice, members=[{"resource_id": bob[0], "actions": ["update"],
+                                  "name": "role-triage"}])
+    assert r.status_code == 403 and "admin" in r.text, r.text
+    assert all(k["state"] == "revoked" for k in _keys(c, alice))
+
+
+def test_a_name_that_is_not_a_short_plain_string_mints_nothing(custody_client):
+    c = custody_client
+    alice, _ = _people(c)
+    for bad in ("", " role", "x" * 129, 7):
+        r = _mint(c, alice, members=[{"resource_id": alice[0], "actions": ["read"],
+                                      "name": bad}])
+        assert r.status_code == 400, r.text
+    assert all(k["state"] == "revoked" for k in _keys(c, alice))

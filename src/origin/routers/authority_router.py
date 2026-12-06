@@ -2,10 +2,15 @@
 
     POST /internal/authority/entries
          {"entry": {...}, "bootstrap": false, "proof"?: {...}, "compensates"?: <seq>}
-        X-Acting-Credential: <the acting person's own credential, or the bootstrap credential>
+        X-Acting-Credential: <the acting person's own credential, a grant key Origin minted (for
+                              the agent acting on it), or the bootstrap credential>
         -> {"outcome": "appended" | "unchanged", "seq", "entry_hash", "prev_hash", "signature",
             "kid"}
         |  400 malformed entry   401 token or credential missing   403 not permitted   409 conflict
+    POST /internal/authority/entries/bootstrap
+         {"entries": [{...}, ...]}                      (at most MAX_BOOTSTRAP_ENTRIES)
+        X-Acting-Credential: <the bootstrap credential>
+        -> {"receipts": [<receipt> | {"outcome": "refused", "status", "detail"}, ...]}
     GET  /internal/authority/head      -> {"seq", "entry_hash"}
 
 The caller is Mantle's service identity, on a token bound to this call like every custody call
@@ -19,6 +24,13 @@ replica (`services.authority_ledger`). A bootstrap entry is accepted only on the
 dedicated bootstrap credential (`/oracle/authority-ledger/bootstrap`), which is good for nothing
 else. A background delegation acts on the ledger only as the platform system principal, and makes
 no change of its own: no grant, edge or root, no narrowing or retirement (review 16).
+
+The bootstrap route takes many bootstrap entries in one call: its token names the SHA-256 of the
+canonical entries list (`authority_ledger.entries_digest`), the credential and its window are
+checked once, and each entry is appended in order as the single route would. The answer holds one
+item per entry up to the first refusal that is not a malformed entry (400): a malformed entry is
+answered `refused` and the call goes on; any other refusal is answered `refused` and ends it, so
+the items after it are absent.
 """
 from __future__ import annotations
 
@@ -40,6 +52,9 @@ from origin.services.platform_settings_service import settings as platform_setti
 logger = logging.getLogger(__name__)
 _PREFIX = "/internal/authority"
 authority_router = APIRouter(prefix=_PREFIX, tags=["Internal"], include_in_schema=False)
+
+#: The most entries one bootstrap call carries.
+MAX_BOOTSTRAP_ENTRIES = 500
 
 
 @authority_router.post("/entries")
@@ -70,19 +85,11 @@ def submit_entry(request: Request, body: dict = Body(...), db: Session = Depends
     jti = str(jose_jwt.get_unverified_claims(token).get("jti") or "")
 
     if bootstrap:
-        credential = request.headers.get(ACTING_CREDENTIAL_HEADER, "").strip()
-        try:
-            operator = authority_ledger.verify_bootstrap_credential(
-                db, credential, platform_settings.get("platform.operator_id"))
-        except authority_ledger.EntryRefused as exc:
-            logger.warning("authority bootstrap refused: %s", exc)
-            raise HTTPException(status_code=403, detail=str(exc))
-        actor = authority_ledger.Actor(operator, "bootstrap",
-                                       str(jose_jwt.get_unverified_claims(credential)["jti"]))
-        window = authority_ledger.bootstrap_window(db, credential)
-        window_ids = json.loads(window.ids) if window is not None and window.ids else None
+        actor, window_ids = _bootstrap_actor(request, db)
     elif (persona := _persona_entry_actor(request, db)) is not None:
         actor = persona
+    elif (key := _key_entry_actor(request, db)) is not None:
+        actor = key
     else:
         acting = acting_credential(request, db, f"authority entry {entry.get('kind')}")
         if acting.kind == "background":
@@ -97,9 +104,21 @@ def submit_entry(request: Request, body: dict = Body(...), db: Session = Depends
                                        scopes=tuple(getattr(acting, "scopes", ()) or ()),
                                        collections=tuple(getattr(acting, "collections", ())
                                                          or ()))
+    # A grant change on a token Mantle holds stands only on the person's own proof for this entry,
+    # checked and spent here once, before the decision (which may run again on a retry).
+    person_proved = False
+    if (not bootstrap and isinstance(proof, dict) and proof.get("person") is not None
+            and actor.kind in authority_ledger.MANTLE_HELD
+            and isinstance(entry, dict) and entry.get("kind") == "grant"):
+        from origin.services import grant_proof
+        why = grant_proof.refusal(db, proof.get("person"), actor=actor.subject, entry=entry)
+        if why:
+            raise HTTPException(status_code=403, detail=f"the grant change is not proved: {why}")
+        person_proved = True
     try:
         receipt = authority_ledger.append(db, entry, actor=actor, submitted_jti=jti,
                                           bootstrap=bootstrap, proof=proof,
+                                          person_proved=person_proved,
                                           compensates=compensates, batch=batch,
                                           submitted_by=str(jose_jwt.get_unverified_claims(
                                               token).get("iss") or ""),
@@ -109,6 +128,54 @@ def submit_entry(request: Request, body: dict = Body(...), db: Session = Depends
                        actor.subject, actor.kind, exc)
         raise HTTPException(status_code=exc.status, detail=str(exc))
     return receipt
+
+
+def _bootstrap_actor(request: Request, db: Session):
+    """The operator a bootstrap credential speaks for, as the actor, and the ids its window lists
+    (None for any unseen id); 403 when the credential is not the current operator's open one."""
+    credential = request.headers.get(ACTING_CREDENTIAL_HEADER, "").strip()
+    try:
+        operator = authority_ledger.verify_bootstrap_credential(
+            db, credential, platform_settings.get("platform.operator_id"))
+    except authority_ledger.EntryRefused as exc:
+        logger.warning("authority bootstrap refused: %s", exc)
+        raise HTTPException(status_code=403, detail=str(exc))
+    actor = authority_ledger.Actor(operator, "bootstrap",
+                                   str(jose_jwt.get_unverified_claims(credential)["jti"]))
+    window = authority_ledger.bootstrap_window(db, credential)
+    return actor, (json.loads(window.ids) if window is not None and window.ids else None)
+
+
+@authority_router.post("/entries/bootstrap")
+def submit_bootstrap_entries(request: Request, body: dict = Body(...),
+                             db: Session = Depends(get_db),
+                             auth: AuthContext = Depends(_require_mantle)):
+    """Many bootstrap entries in one call, each appended as `submit_entry` would one."""
+    entries = body.get("entries")
+    if (not isinstance(entries, list) or not 0 < len(entries) <= MAX_BOOTSTRAP_ENTRIES
+            or set(body) - {"entries"}):
+        raise HTTPException(status_code=400, detail=f"entries is a list of 1 to "
+                            f"{MAX_BOOTSTRAP_ENTRIES} entries, and nothing else is sent")
+    token = bound_call(request, db, path=f"{_PREFIX}/entries/bootstrap", claims_must={
+        "body_sha256": authority_ledger.entries_digest(entries), "bootstrap": True})
+    claims = jose_jwt.get_unverified_claims(token)
+    jti, submitted_by = str(claims.get("jti") or ""), str(claims.get("iss") or "")
+    actor, window_ids = _bootstrap_actor(request, db)
+    receipts = []
+    for entry in entries:
+        try:
+            receipts.append(authority_ledger.append(
+                db, entry, actor=actor, submitted_jti=jti, bootstrap=True,
+                submitted_by=submitted_by, window_ids=window_ids))
+        except authority_ledger.EntryRefused as exc:
+            db.rollback()
+            kind = entry.get("kind") if isinstance(entry, dict) else None
+            logger.warning("authority bootstrap entry refused: %s by %s: %s", kind,
+                           actor.subject, exc)
+            receipts.append({"outcome": "refused", "status": exc.status, "detail": str(exc)})
+            if exc.status != 400:
+                break
+    return {"receipts": receipts}
 
 
 def _persona_entry_actor(request: Request, db: Session):
@@ -128,6 +195,20 @@ def _persona_entry_actor(request: Request, db: Session):
                             "change to reach")
     return authority_ledger.Actor(cred.subject, authority_ledger.PERSONA, cred.jti,
                                   scopes=(f"persona:{cred.persona}",))
+
+
+def _key_entry_actor(request: Request, db: Session):
+    """The actor of an entry Mantle makes for an agent on a grant key (`authority_ledger.
+    key_actor`), or None when the acting credential is not a key; 403 for a key Origin did not
+    mint, or one revoked or ended."""
+    token = request.headers.get(ACTING_CREDENTIAL_HEADER, "").strip()
+    if not token.startswith(authority_ledger.KEY_PREFIX):
+        return None
+    try:
+        return authority_ledger.key_actor(db, token)
+    except authority_ledger.EntryRefused as exc:
+        logger.warning("authority entry refused: %s", exc)
+        raise HTTPException(status_code=exc.status, detail=str(exc))
 
 
 @authority_router.post("/bootstrap-done")
@@ -338,7 +419,7 @@ def reach_for_action_many(request: Request, body: dict = Body(...), db: Session 
                    authority_ledger.canonical(body).encode("utf-8")).hexdigest()})
     subject = _reach_subject(request, db, action, f"reach {action} on {len(ids)} resources")
     rc = authority_ledger.reach(db)
-    return {"allowed": {i: bool(rc.reaches(subject, i, action)) for i in ids}}
+    return {"allowed": rc.reaches_many(subject, ids, action)}
 
 
 def _reach_subject(request: Request, db: Session, action: str, why: str):

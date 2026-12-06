@@ -5,6 +5,24 @@ All notable changes to `agience-origin` are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-06
+
+### Changed
+- A key share release builds the authority reach once and reads the stored share once: the acting credential's checks (a job's grant and reach, a child's token) and the release's own walk share one reach, and the share is opened from the one read.
+- The password guess budget, and the unauthenticated mail budgets keyed the same way, count an address in the form the account lookup uses: a trailing dot, a Unicode domain and case no longer give one account a second budget.
+- `issue_nonce` stamps each challenge with its issue time and a random part (`{ts}.{random}`), so two challenges issued in the same second differ; the resource server spends each one once.
+- An account the allow-list (`ALLOWED_EMAILS`, `ALLOWED_DOMAINS`, `ALLOWED_GOOGLE_IDS`) no longer admits gets no token: password login, passkey login and the refresh grant now refuse it with the 403 the authorize leg gives, through one check where every person token is minted.
+
+### Added
+- `POST /internal/authority/entries` takes a grant key Origin minted as the acting credential, for the agent acting on it: Origin finds the key by the token's SHA-256, and the key's id is the actor, reaching what its members carry. A key Origin did not mint is answered 401, and a revoked or ended key 403.
+- A first sign-in through a new provider, at a verified address an account already has, joins that account once the person confirms with one of its passkeys or a code mailed to its address. The person keeps their id, and the link is a co-signed ledger entry.
+
+### Fixed
+- The hourly sweep deletes OTP codes a day past their expiry and passkey challenges spent or an hour past theirs, so neither table grows with sign-in requests.
+
+### Fixed
+- The log names a signed-in, refused or mailed address only by its tag, never the address.
+
 ## [0.3.3] - 2026-12-02
 
 ### Added

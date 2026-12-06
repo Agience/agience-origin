@@ -369,7 +369,7 @@ def record_release(db: Session, principal_id: str, cred: VerifiedCredential, *,
 
 # -- background work ------------------------------------------------------------------------------
 
-def _live_grant_row(db: Session, grant_id: Optional[str], *, job: Optional[str] = None):
+def _live_grant_row(db: Session, grant_id: Optional[str], *, job: Optional[str] = None, rc=None):
     """The job grant `grant_id`, if it is live, names `job` (the delegation's own), and its
     grantor still holds what it was granted under; None otherwise (and for a delegation minted
     under the console's retired standing authority, which names none)."""
@@ -384,7 +384,7 @@ def _live_grant_row(db: Session, grant_id: Optional[str], *, job: Optional[str] 
             return None
     except ValueError:
         return None
-    return row if grant_still_held(db, row) else None
+    return row if grant_still_held(db, row, rc=rc) else None
 
 
 def carries_job_grant(token: str) -> bool:
@@ -400,7 +400,7 @@ def carries_job_grant(token: str) -> bool:
         claims.get("job_grant") or claims.get("artifact"))
 
 
-def verify_job_credential(db: Session, token: str) -> VerifiedCredential:
+def verify_job_credential(db: Session, token: str, *, rc=None) -> VerifiedCredential:
     """A timer's job delegation, as a persona exchanged it to call Mantle: a key share release's
     acting credential for the artifacts its grant lists and nothing else (John, 2026-11-10: a job
     or persona opens a person's content key only under a live job grant the person approved at
@@ -409,11 +409,11 @@ def verify_job_credential(db: Session, token: str) -> VerifiedCredential:
 
     Accepted only by the release route: every other route verifies with
     `verify_share_credential`, which refuses a persona's server delegation outright, so a job's
-    delegation never writes the ledger, stores a share or answers a reach verdict."""
+    delegation never writes the ledger, stores a share or answers a reach verdict. `rc` is the
+    release's own `authority_ledger.reach`, built once per release; None builds one."""
     import json as _json
 
     from origin.services import authority_ledger
-    from origin.services.auth_verifier import verify_token
     from origin.services.use_verdict import UseRefused, verify_persona_credential
 
     try:
@@ -422,7 +422,7 @@ def verify_job_credential(db: Session, token: str) -> VerifiedCredential:
         raise CredentialRefused(str(exc)) from None
     if persona.kind != "person":
         raise CredentialRefused("a platform purpose's delegation carries no job grant")
-    claims = verify_token(token) or {}
+    claims = persona.claims                 # verified once, by verify_persona_credential
     iat, exp = claims.get("iat"), claims.get("exp")
     if not isinstance(iat, (int, float)) or not isinstance(exp, (int, float)) \
             or exp - iat > MAX_PERSON_DELEGATION_TTL + 5:
@@ -431,8 +431,8 @@ def verify_job_credential(db: Session, token: str) -> VerifiedCredential:
     if not isinstance(reach, list) or not reach:
         raise CredentialRefused("a job's delegation with no reach")
     if claims.get("artifact"):
-        return _verify_child_credential(db, claims, persona, reach)
-    grant = _live_grant_row(db, str(claims.get("job_grant") or ""))
+        return _verify_child_credential(db, claims, persona, reach, rc=rc)
+    grant = _live_grant_row(db, str(claims.get("job_grant") or ""), rc=rc)
     if grant is None or not authority_ledger.is_reach_job(str(grant.job)):
         raise CredentialRefused("the job grant this delegation names is revoked, over, or not a "
                                 "timer's")
@@ -448,7 +448,8 @@ def verify_job_credential(db: Session, token: str) -> VerifiedCredential:
                               reach=tuple(sorted({str(r) for r in granted})))
 
 
-def _verify_child_credential(db: Session, claims: dict, persona, reach) -> VerifiedCredential:
+def _verify_child_credential(db: Session, claims: dict, persona, reach, *,
+                             rc=None) -> VerifiedCredential:
     """A child's token its parent artifact exchanged for (FR-007), as a key share release's acting
     credential: only while the parent still holds the invoke grant the token names on that child
     (none for a holder's own token, whose parent is itself) and the person still reaches Invoke on
@@ -462,7 +463,8 @@ def _verify_child_credential(db: Session, claims: dict, persona, reach) -> Verif
         grant = authority_ledger.held_artifact_grant(db, parent, child)
         if grant is None or grant.grant_id != str(claims.get("job_grant") or ""):
             raise CredentialRefused("the parent no longer holds the grant this token names")
-    rc = authority_ledger.reach(db)
+    if rc is None:
+        rc = authority_ledger.reach(db)
     if not rc.reaches(persona.subject, child, "invoke"):
         raise CredentialRefused("the person holds no invoke on the child")
     claimed = auth_service.reach_by_of(claims.get("reach_by"))

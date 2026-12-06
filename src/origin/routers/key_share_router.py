@@ -138,16 +138,17 @@ def _bound(request: Request, principal_id: str, db: Session, **extra) -> str:
                       claims_must={"principal_id": principal_id, **extra})
 
 
-def acting_credential(request: Request, db: Session, what: str, *, job: bool = False):
+def acting_credential(request: Request, db: Session, what: str, *, job: bool = False, rc=None):
     """The verified acting credential on this request, or 401/403 naming why. `job`: the release
-    route alone also takes a timer's job delegation (`share_credentials.verify_job_credential`)."""
+    route alone also takes a timer's job delegation (`share_credentials.verify_job_credential`),
+    checked against `rc`, the release's own authority reach."""
     credential = request.headers.get(ACTING_CREDENTIAL_HEADER, "").strip()
     if not credential:
         logger.warning("%s refused: no acting credential", what)
         raise HTTPException(status_code=401, detail="the acting caller's credential is required")
     try:
         if job and share_credentials.carries_job_grant(credential):
-            return share_credentials.verify_job_credential(db, credential)
+            return share_credentials.verify_job_credential(db, credential, rc=rc)
         return share_credentials.verify_share_credential(db, credential)
     except share_credentials.CredentialRefused as exc:
         logger.warning("%s refused: acting credential refused (%s)", what, exc)
@@ -419,8 +420,11 @@ def get_share(principal_id: str, request: Request,
     _custody_here()
     collection_id, artifact_id = _scope_id(collection_id), _scope_id(artifact_id)
     _bound(request, principal_id, db, collection_id=collection_id, artifact_id=artifact_id)
+    # One authority reach for the whole release: each build walks the ledger's head afresh, so
+    # the credential's checks and the release's own walk share this one and its memo.
+    rc = authority_ledger.reach(db)
     acting = acting_credential(request, db, f"key share release: principal={principal_id}",
-                               job=True)
+                               job=True, rc=rc)
     if acting.kind == "narrowed":
         # Ember acts for a person without ever opening their content (John, 2026-11-02).
         logger.warning("key share release refused: principal=%s for=%s (a narrowed delegation)",
@@ -430,8 +434,7 @@ def get_share(principal_id: str, request: Request,
     try:
         share_credentials.bind_to_principal(acting, principal_id)
         share_credentials.bind_to_collection(acting, principal_id, collection_id)
-        share_credentials.bind_to_job_reach(acting, principal_id, artifact_id,
-                                            authority_ledger.reach(db))
+        share_credentials.bind_to_job_reach(acting, principal_id, artifact_id, rc)
     except share_credentials.CredentialRefused as exc:
         logger.warning("key share release refused: principal=%s for=%s (%s)", principal_id,
                        acting.subject, exc)
@@ -440,8 +443,8 @@ def get_share(principal_id: str, request: Request,
     # told only to someone who reaches it. An id the replica has no root for and no share for is
     # one Origin knows nothing about (Mantle asks before it mints a first key), and "absent"
     # says only that.
-    rc = authority_ledger.reach(db)
-    held = db.get(KeyCustodyShare, principal_id) is not None
+    row = key_shares.read_share_row(db, principal_id)        # the share is read once
+    held = row is not None
     if not _known(rc, principal_id) and not held:
         logger.info("key share release: principal=%s caller=%s NOT FOUND (unknown key)",
                     principal_id, auth.principal_id)
@@ -468,18 +471,16 @@ def get_share(principal_id: str, request: Request,
         return JSONResponse(status_code=404,
                             content={"absent": True, "principal_id": principal_id})
     try:
-        share = key_shares.release_share(db, principal_id)
+        share = key_shares.open_share(row)
     except key_shares.ShareUnreadable:
         logger.error("key share release refused: principal=%s the stored share does not decrypt",
                      principal_id)
         raise HTTPException(status_code=503, detail="the stored share could not be decrypted")
-    if share is None:
-        return JSONResponse(status_code=404,
-                            content={"absent": True, "principal_id": principal_id})
-    share_credentials.record_release(db, principal_id, acting, collection_id=collection_id)
     # Whether the share is still replaceable (review 28, L4): Mantle completes an activated
     # share's split, and draws a fresh one over a pending share, which its storer may replace.
-    pending = bool(db.get(KeyCustodyShare, principal_id).rekey_pending)
+    # Read from the row before the release is recorded, whose commit would expire it.
+    pending = bool(row.rekey_pending)
+    share_credentials.record_release(db, principal_id, acting, collection_id=collection_id)
     logger.warning("key share released: principal=%s collection=%s caller=%s for=%s (%s %s: %s) "
                    "kcv=%s", principal_id, collection_id, auth.principal_id, acting.subject,
                    acting.kind, acting.ref, why, str(share.get("kcv"))[:8])
