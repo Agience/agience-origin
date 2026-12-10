@@ -35,7 +35,7 @@ _SessionLocal: sessionmaker | None = None
 # The value is bracketed rather than chosen, by two facts about this service.
 
 #: LOWER BOUND — the longest a write transaction may stay open here. No write transaction in Origin
-#: spans an await: `otp_service.request_otp` hashes its code before it takes the write lock,
+#: spans an await: `otp_service.issue_otp` hashes its code before it takes the write lock,
 #: `verify_otp` commits its attempt before it compares, and the password paths release their
 #: session before every key derivation. Each write is a few statements committed at once. This is
 #: the ceiling such a transaction must stay under — a bcrypt's worth, ~0.25s at its default cost,
@@ -122,6 +122,9 @@ def init_engine(url: str | None = None) -> Engine:
         kwargs["pool_pre_ping"] = True
 
     _engine = create_engine(resolved, **kwargs)
+
+    from origin.services import slow_requests
+    slow_requests.watch(_engine)            # each request's connection hold, for its slow line
 
     if _is_sqlite(resolved):
         @event.listens_for(_engine, "connect")

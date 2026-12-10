@@ -22,7 +22,8 @@ verifies as it does for every peer call. No other service, no person and no dele
 share. Chorus is a platform service too, and is refused here: it has no part in key custody.
 
 Each token is also bound to the one call it was signed for, so a token taken from a log or a proxy
-opens nothing else and nothing twice: it lives at most `MAX_TOKEN_TTL` seconds, carries a `jti`
+opens nothing else and nothing twice: it is issued now and lives at most `MAX_TOKEN_TTL` seconds
+(`token_window.short_lived`), carries a `jti`
 that is accepted once (`key_custody_nonces`), and names the method (`htm`), the route path (`htu`),
 the principal (`principal_id`) and, on a release, the scope (`collection_id`, `artifact_id`), each
 of which must match the request.
@@ -63,6 +64,7 @@ from origin.db.session import get_db
 from origin.models.key_custody import KeyCustodyShare
 from origin.services import authority_ledger, key_shares, share_credentials
 from origin.services.dependencies import AuthContext, get_auth
+from origin.services.token_window import short_lived
 
 logger = logging.getLogger(__name__)
 _PREFIX = "/internal/key-shares"
@@ -108,9 +110,9 @@ def bound_call(request: Request, db: Session, *, path: str, claims_must: dict) -
     token = _bearer(request)
     claims = jose_jwt.get_unverified_claims(token)
     why = ""
-    iat, exp, jti = claims.get("iat"), claims.get("exp"), claims.get("jti")
-    if not isinstance(iat, int) or not isinstance(exp, int) or exp - iat > MAX_TOKEN_TTL:
-        why = f"lifetime over {MAX_TOKEN_TTL}s"
+    exp, jti = claims.get("exp"), claims.get("jti")
+    if not short_lived(claims, MAX_TOKEN_TTL):
+        why = f"not issued now or lifetime over {MAX_TOKEN_TTL}s"
     elif not isinstance(jti, str) or not 8 <= len(jti) <= 128:
         why = "no jti"
     elif claims.get("htm") != request.method:

@@ -3,6 +3,8 @@
 With `IDENTITY_PROVIDER=origin` every local method and every registered provider is offered, as
 before. With any other value the chooser and `/auth/providers` offer that provider alone, the
 local sign-in and registration routes are refused, and federating to any other provider is refused.
+The one `auth.idp.*` provider block is read through prism's adapter for its kind, which turns an org
+and an authorization server into the provider's issuer and discovery document.
 """
 from __future__ import annotations
 
@@ -10,6 +12,7 @@ import re
 
 import pytest
 
+from origin.tests.fake_identity_kind import KIND
 from origin.tests.test_authorize_local_methods import _authorize, _oauth_state
 
 
@@ -123,7 +126,7 @@ def test_federating_to_another_provider_is_refused(db_client, two_providers, mon
 
 def test_a_named_provider_that_is_not_registered_leaves_no_way_in(db_client, two_providers, monkeypatch):
     """Local sign-in stays off: an incomplete provider configuration does not turn it back on."""
-    _mode(monkeypatch, "entra")
+    _mode(monkeypatch, "corpid")
     assert db_client.get("/auth/providers").json()["providers"] == []
     assert _authorize(db_client).status_code == 400
     assert db_client.post("/auth/password/login", json={}).status_code == 403
@@ -140,8 +143,71 @@ def test_oidc_names_the_custom_provider(monkeypatch):
     assert identity_mode.external_provider() is None
 
 
+# -- the generic provider block, read through prism ---------------------------------------------
+
+_OTHERS = ("GOOGLE_OAUTH_CLIENT_ID", "MICROSOFT_ENTRA_CLIENT_ID", "AUTH0_DOMAIN", "CUSTOM_OIDC_NAME")
+
+
+def _idp(monkeypatch, **values):
+    from origin import config
+
+    for key in _OTHERS:
+        monkeypatch.setattr(config, key, None)
+    for key in ("PROVIDER", "LABEL", "ORG", "AUTHORIZATION_SERVER", "ISSUER", "CLIENT_ID",
+                "CLIENT_SECRET", "REDIRECT_URI"):
+        monkeypatch.setattr(config, f"IDP_{key}", values.get(key.lower()))
+
+
+@pytest.fixture
+def registry():
+    from origin.services import oidc_providers
+
+    saved = dict(oidc_providers.REGISTERED_PROVIDERS)
+    yield oidc_providers
+    oidc_providers.REGISTERED_PROVIDERS.clear()
+    oidc_providers.REGISTERED_PROVIDERS.update(saved)
+
+
+@pytest.mark.parametrize("org,server,issuer", [
+    ("https://corp.example.com", "aus1", "https://corp.example.com/oauth2/aus1"),
+    ("corp.example.com/", None, "https://corp.example.com/oauth2/default"),
+    ("https://corp.example.com/", " ", "https://corp.example.com/oauth2/default"),
+])
+def test_the_block_registers_its_kind_with_the_adapter_s_issuer(monkeypatch, registry, org, server, issuer):
+    _idp(monkeypatch, provider=KIND, org=org, authorization_server=server, client_id="client-1",
+         redirect_uri="http://localhost:8080/auth/callback")
+    registry.reload_oauth_providers()
+    assert list(registry.REGISTERED_PROVIDERS) == [KIND]
+    meta = registry.REGISTERED_PROVIDERS[KIND]
+    assert meta["issuer"] == issuer
+    assert meta["label"] == "Corpid"
+    client = registry.oauth.create_client(KIND)
+    assert client._server_metadata_url == f"{issuer}/.well-known/openid-configuration"
+
+
+def test_an_explicit_issuer_and_label_win(monkeypatch, registry):
+    _idp(monkeypatch, provider=KIND, org="https://corp.example.com", issuer="https://login.acme.example/",
+         label="Acme", client_id="client-1", redirect_uri="http://localhost:8080/auth/callback")
+    registry.reload_oauth_providers()
+    meta = registry.REGISTERED_PROVIDERS[KIND]
+    assert (meta["issuer"], meta["label"]) == ("https://login.acme.example", "Acme")
+
+
+def test_a_block_with_no_client_id_or_one_prism_refuses_registers_nothing(monkeypatch, registry):
+    _idp(monkeypatch, provider=KIND, org="https://corp.example.com", redirect_uri="http://x/cb")
+    registry.reload_oauth_providers()
+    assert KIND not in registry.REGISTERED_PROVIDERS
+    _idp(monkeypatch, provider="no-such-kind", org="https://acme.example", client_id="c",
+         redirect_uri="http://x/cb")
+    registry.reload_oauth_providers()
+    assert registry.REGISTERED_PROVIDERS == {}
+
+
 def test_the_setting_is_one_an_operator_can_set():
     from origin import config
 
-    assert "auth.identity_provider" in config._SETTING_MAP
+    for key in ("auth.identity_provider", "auth.idp.provider", "auth.idp.label", "auth.idp.org",
+                "auth.idp.authorization_server", "auth.idp.issuer", "auth.idp.client_id",
+                "auth.idp.client_secret", "auth.idp.redirect_uri"):
+        assert key in config._SETTING_MAP, key
     assert re.fullmatch(r"[A-Z_]+", config._SETTING_MAP["auth.identity_provider"][0])

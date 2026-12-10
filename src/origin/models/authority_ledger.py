@@ -214,6 +214,28 @@ class InviteAddress(Base):
                      default=lambda: datetime.now(timezone.utc))
 
 
+class CoreInvite(Base):
+    """An invite on an item only Mantle's core holds (`services.core_invites`): what Origin keeps
+    about the person it goes to, and nothing about reach. The core decides reach and writes the
+    grant on claim, so this row has no ledger or replica entry. It holds the opaque id Mantle gave
+    the item, the digest of the invitee's address, the token's hash, the name the owner confirmed,
+    and who sent it; once claimed or declined it says so, and is claimed no more."""
+
+    __tablename__ = "core_invites"
+
+    invite_id = Column(String(128), primary_key=True)
+    resource_id = Column(String(128), nullable=False)
+    target_digest = Column(String(64), nullable=False, index=True)
+    token_hash = Column(String(64), nullable=False, unique=True)
+    resource_name = Column(String(120), nullable=False)
+    inviter = Column(String(64), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False,
+                        default=lambda: datetime.now(timezone.utc))
+    claimed_at = Column(DateTime(timezone=True), nullable=True)
+    claimed_by = Column(String(64), nullable=True)
+    declined_at = Column(DateTime(timezone=True), nullable=True)
+
+
 class SignoutNotice(Base):
     """A signed sign-out notice for the authority service that it has not yet taken
     (`services.signout_notice`): kept until the service answers it, or until it expires."""

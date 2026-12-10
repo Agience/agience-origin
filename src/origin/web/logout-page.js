@@ -5,7 +5,7 @@
   clearToken();
   try { sessionStorage.clear(); } catch (e) {}
   const back = qs("return");
-  let to = "/";
+  let to = "/?reason=signed_out";  // Origin's own sign-in page says the person signed out
   if (back) {
     const r = await get("/auth/providers");
     const d = (r.ok && r.data) || {};

@@ -81,6 +81,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -120,7 +121,7 @@ from prism.trust.rules import (  # noqa: E402,F401  (the rules every co-signer d
     _decide_edge_add, _decide_edge_remove, _IDENTITY_NS, memory_collection_id,
     _derived_for_another, _decide_root, _decide_retired_drop_key, _decide_root_retire,
     _job_scope, _admin_and_read, ORIGIN_PAGE, _decide_job_grant, _decide_key, LINK_CLAIM,
-    LINK_STEP_UPS, _decide_link, _DECIDE, _conducts_existing_link, NON_PERSON_CUSTODY_JOB,
+    LINK_STEP_UPS, _decide_link, _DECIDE, _conducts_existing_link, link_mask, NON_PERSON_CUSTODY_JOB,
     platform_principals, _a_root, _decide_narrowed, _decide_persona, _operator_only,
     _decide_operator, new_accounts_receive_id, new_account_ceiling_id, _new_account_ceiling,
     _new_account_actions, _new_account_list, _new_account_grant, DEFINITIONS_ACTIONS,
@@ -172,6 +173,20 @@ class SqlReplica:
     def grants_on(self, resource_id):
         return [_grant_of(r) for r in
                 self.db.query(AuthorityGrant).filter(AuthorityGrant.resource_id == resource_id)]
+
+    def grants_held_by_on(self, grantee_id, resource_ids):
+        """`grants_held_by` cut to the grants on `resource_ids`: what one reach verdict reads."""
+        ids = sorted({str(i) for i in resource_ids})
+        out = []
+        for at in range(0, len(ids), 500):
+            out += [_grant_of(r) for r in self.db.query(AuthorityGrant).filter(
+                AuthorityGrant.grantee_id == grantee_id,
+                AuthorityGrant.resource_id.in_(ids[at:at + 500]))]
+        return out
+
+    def grants_held_count(self, grantee_id):
+        return (self.db.query(func.count(AuthorityGrant.grant_id))
+                .filter(AuthorityGrant.grantee_id == grantee_id).scalar() or 0)
 
     def grant(self, grant_id):
         row = self.db.get(AuthorityGrant, grant_id)
@@ -328,8 +343,8 @@ class History(_RulesHistory):
     def last_link(self, provider: str, subject: str):
         return _last_link(self.db, provider, subject)
 
-    def link_adder_shares(self, rc: "Reach", src: str, dst: str) -> bool:
-        return _link_adder_shares(rc, self.db, src, dst)
+    def link_adder(self, src: str, dst: str) -> str:
+        return _link_adder(self.db, src, dst)
 
     def last_creation_parent(self, node: str) -> Optional[str]:
         return _last_creation_parent(self.db, node)
@@ -790,28 +805,33 @@ def restore_creation_edge(db: Session, seq: int, operator_id: str, ref: str) -> 
                   submitted_jti=f"console:{ref}")
 
 
-#: What a link's adder holds on what it links for the link to conduct (John, 2026-11-15).
-LINK_CONDUCTS_ON = ("share", "admin")
-
-
-def _link_adder_shares(rc: Reach, db: Session, src: str, dst: str) -> bool:
+def _link_adder(db: Session, src: str, dst: str) -> str:
+    """Whoever added the edge src -> dst, or "" (no such edge, or no adder recorded)."""
     row = db.get(AuthorityEdge, (src, dst))
-    adder = (row.added_by or "") if row is not None else ""
-    return bool(adder) and any(rc.reaches(adder, dst, a) for a in LINK_CONDUCTS_ON)
+    return (row.added_by or "") if row is not None else ""
+
+
+def _link_adder_mask(rc: Reach, db: Session, src: str, dst: str) -> list:
+    """What the link src -> dst conducts once restated: `link_mask` over its adder's actions on
+    what it links, the mask a link that adder wrote now would carry."""
+    adder = _link_adder(db, src, dst)
+    return link_mask(a for a in ACTIONS if adder and rc.reaches(adder, dst, a))
 
 
 def links_to_conduct(db: Session) -> tuple:
     """The links the rewrite conducts, and the ones it leaves blocked: `(conduct, kept)`, each a
-    sorted list of `(src, dst)`; `kept` pairs carry the adder, `(src, dst, added_by)`. Decided on
-    the store as it stands, before any of them changes."""
+    sorted list; `conduct` holds `(src, dst, mask)` with the mask each is restated to, and `kept`
+    holds `(src, dst, added_by)` for those whose adder's link would conduct nothing. Decided on the
+    store as it stands, before any of them changes."""
     rc = reach(db)
     conduct, kept = [], []
     for row in (db.query(AuthorityEdge).filter(AuthorityEdge.origin.is_(False))
                 .order_by(AuthorityEdge.src, AuthorityEdge.dst)):
         if not _same_mask(_prop_load(row.propagate), []):
             continue
-        if _link_adder_shares(rc, db, row.src, row.dst):
-            conduct.append((row.src, row.dst))
+        mask = _link_adder_mask(rc, db, row.src, row.dst)
+        if mask:
+            conduct.append((row.src, row.dst, mask))
         else:
             kept.append((row.src, row.dst, row.added_by or ""))
     return conduct, kept
@@ -819,13 +839,14 @@ def links_to_conduct(db: Session) -> tuple:
 
 def conduct_existing_links(db: Session, operator_id: str, ref: str) -> list:
     """The operator's rewrite of existing links (John, 2026-11-15): each link stored with the empty
-    mask whose adder holds Share on what it links is restated to conduct, one `edge.add` entry
-    each, in `links_to_conduct` order. Returns the receipts."""
+    mask is restated to conduct what a link its adder wrote now would (`link_mask`: the adder's
+    actions less Share and Admin, and nothing without Share), one `edge.add` entry each, in
+    `links_to_conduct` order. Returns the receipts."""
     conduct, _kept = links_to_conduct(db)
     actor = Actor(operator_id, "operator", ref)
     return [append(db, {"kind": "edge.add", "src": src, "dst": dst, "origin": False,
-                        "propagate": None}, actor=actor, submitted_jti=f"console:{ref}")
-            for src, dst in conduct]
+                        "propagate": mask}, actor=actor, submitted_jti=f"console:{ref}")
+            for src, dst, mask in conduct]
 
 
 def revoke_entry(db: Session, seq: int, operator_id: str, ref: str) -> Optional[dict]:
@@ -2176,8 +2197,17 @@ def seen(db: Session, nid: str) -> bool:
 def _bootstrap_allowed(db: Session, b: dict, window_ids: Optional[list]) -> None:
     """A bootstrap entry states what Mantle held before the ledger, for ids no ordinary entry
     has touched. Once the ledger has ordinary entries, only the ids the operator listed when
-    re-opening it are accepted."""
-    for nid in _entry_ids(b):
+    re-opening it are accepted.
+
+    An edge into a member the ledger has not seen states only that member: its collection may
+    be one the ledger holds. So a collection made before the ledger, under one made since, comes
+    into the replica with its place, and takes edges after. No id the ledger holds comes within
+    anyone's reach by this: the edge reaches only the unseen member. An edge into a seen member
+    still states that member, and is refused."""
+    stated = _entry_ids(b)
+    if b["kind"] == "edge.add" and not seen(db, b["dst"]):
+        stated = [b["dst"]]
+    for nid in stated:
         if seen(db, nid):
             raise EntryRefused(f"{nid!r} is an id the ledger already holds; a bootstrap states "
                                f"only what it has not seen")
@@ -2189,7 +2219,7 @@ def _bootstrap_allowed(db: Session, b: dict, window_ids: Optional[list]) -> None
         if edge is not None and edge.added_by:
             raise EntryRefused("an edge the ledger already holds is not restated by a bootstrap")
     listed = set(window_ids or ())
-    if listed and not set(_entry_ids(b)) <= listed:
+    if listed and not set(stated) <= listed:
         raise EntryRefused("a bootstrap window that lists ids states those ids only")
     ordinary = db.query(AuthorityEntry).filter(AuthorityEntry.bootstrap.is_(False)).first()
     if ordinary is not None:

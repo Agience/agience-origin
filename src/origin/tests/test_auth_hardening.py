@@ -305,8 +305,8 @@ def test_spending_a_username_budget_says_nothing_about_the_email():
 def test_an_unknown_identifier_charges_only_itself():
     for _ in range(guess_budget.password_window_cap()):
         _login("ghost", None)
-    assert guess_budget.password_attempts_exhausted("ghost") is True
-    assert guess_budget.password_attempts_exhausted("ghost@example.com") is False
+    assert guess_budget.spend_password_attempt("ghost") is False, "the identifier's own window is spent"
+    assert guess_budget.spend_password_attempt("ghost@example.com") is True
 
 
 # ---------------------------------------------------------------------------

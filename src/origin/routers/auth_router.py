@@ -20,7 +20,7 @@ import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from typing import Annotated, Optional
+from typing import Annotated, Literal, Optional, Tuple
 from urllib.parse import urlencode, urlparse
 
 import bcrypt
@@ -28,7 +28,7 @@ from authlib.common.security import generate_token
 from fastapi import (
     APIRouter, BackgroundTasks, Body, Depends, Form, Header, HTTPException, Request, status,
 )
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
@@ -783,16 +783,12 @@ from origin.services.auth_service import SYSTEM_DELEGATION_MAX_TTL as _SYSTEM_DE
 HOP_ASSERTION_MAX_TTL = 300
 
 
-#: The clock skew allowed on a hop assertion's `iat`.
-HOP_ASSERTION_SKEW = 30
-
-
 def _hop_caller(db: Session, subject_token: str, assertion_type: Optional[str],
                 assertion: Optional[str]) -> str:
     """The persona proven by an RFC 7523 client assertion for a hop at the token endpoint: a JWT
     signed with the key the authority manifest anchors for the persona the subject was narrowed to
     (`iss` = `sub` = that persona), addressed to this token endpoint, issued now (no `iat` ahead of
-    the clock beyond the skew) and expiring within `HOP_ASSERTION_MAX_TTL` of now, bound to this
+    the clock beyond `token_window.SKEW`) and expiring within `HOP_ASSERTION_MAX_TTL` of now, bound to this
     subject token (`subject_digest` = the SHA-256 of it), and used once (its `jti` is spent here,
     so a captured assertion cannot be replayed with the same subject)."""
     import hashlib
@@ -817,12 +813,10 @@ def _hop_caller(db: Session, subject_token: str, assertion_type: Optional[str],
                                        expected_issuer_claim=caller)
     except Exception:  # noqa: BLE001
         raise HTTPException(status_code=401, detail="the client assertion does not verify")
-    now = datetime.now(timezone.utc).timestamp()
-    iat, exp = claims.get("iat"), claims.get("exp")
+    from origin.services.token_window import short_lived
+
     if (claims.get("sub") != caller or claims.get("aud") not in endpoints
-            or not isinstance(iat, (int, float)) or not isinstance(exp, (int, float))
-            or exp <= now or exp - iat > HOP_ASSERTION_MAX_TTL
-            or iat > now + HOP_ASSERTION_SKEW or exp > now + HOP_ASSERTION_MAX_TTL):
+            or not short_lived(claims, HOP_ASSERTION_MAX_TTL)):
         raise HTTPException(status_code=401, detail="the client assertion is not the persona's "
                             "own, for this endpoint, short-lived")
     if claims.get("subject_digest") != hashlib.sha256(subject_token.encode()).hexdigest():
@@ -831,7 +825,7 @@ def _hop_caller(db: Session, subject_token: str, assertion_type: Optional[str],
     jti = claims.get("jti")
     if (not isinstance(jti, str) or not jti
             or not _key_shares.spend_token(db, f"hop:{caller}:{jti}",
-                                           datetime.fromtimestamp(exp, timezone.utc))):
+                                           datetime.fromtimestamp(claims["exp"], timezone.utc))):
         raise HTTPException(status_code=401, detail="the client assertion has no jti or was "
                             "already used")
     return caller
@@ -850,6 +844,41 @@ class _DescribeDelegationRequest(BaseModel):
     persona_client_id: str
     resource_id: str
     ttl_seconds: int = 300
+
+
+class _AgentDirectoryChange(BaseModel):
+    """Body for POST /internal/agent-directory: one agent or persona made, changed or removed."""
+    model_config = ConfigDict(extra="forbid")
+    change: Literal["made", "changed", "removed"]
+    ref: str = Field(min_length=1)
+    name: str = ""
+    kind: Literal["agent", "persona"] = "agent"
+    owner: str = ""
+
+
+@internal_router.post("/agent-directory")
+def internal_agent_directory(
+    body: _AgentDirectoryChange,
+    auth: AuthContext = Depends(get_auth),
+    db: Session = Depends(get_db),
+):
+    """Keep the identity provider's agent directory in step with one agent or persona
+    (`services.agent_directory`). Crystal asks, from the change feed, signing as itself; no other
+    caller may. 204 when no directory is in use; 409 when the owner has no identity at the
+    provider."""
+    if not (auth.principal_type == "service" and auth.principal_id == "crystal"
+            and auth.actor is None):
+        raise HTTPException(status_code=403, detail="the agent directory is Crystal's to keep")
+    from origin.services import agent_directory
+
+    try:
+        aid = agent_directory.apply(db, body.change, body.ref, name=body.name, kind=body.kind,
+                                    owner=body.owner)
+    except agent_directory.NoOwner as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    if aid is None:
+        return Response(status_code=204)
+    return {"provider_agent_id": aid}
 
 
 @internal_router.post("/describe-delegation")
@@ -1312,18 +1341,20 @@ _LOCAL_LOGIN_PAGE = """<!doctype html><html lang="en"><head>
 <div class="card">
   <img class="logo" src="/web/logo_v.png" alt="Agience">
   <h1>Welcome, let's get you signed in</h1>
-  <div class="beta"><strong>This is beta.</strong> Expect bugs and things not to work. We welcome
-    any feedback to <a href="mailto:connect@agience.ai">connect@agience.ai</a> &mdash; and you are
-    encouraged to contribute as a dev at
-    <a href="https://github.com/Agience" target="_blank" rel="noopener noreferrer">github.com/Agience</a>.</div>
+  <p class="msg ok hidden" id="reason" role="status"></p>
 __PROVIDERS__
 __PASSWORD__
 __OTP__
 __REGISTER__
+  <div class="beta"><strong>This is beta.</strong> Expect bugs and things not to work. We welcome
+    any feedback to <a href="mailto:connect@agience.ai">connect@agience.ai</a> &mdash; and you are
+    encouraged to contribute as a dev at
+    <a href="https://github.com/Agience" target="_blank" rel="noopener noreferrer">github.com/Agience</a>.</div>
   <div class="msg" id="msg"></div>
   <div class="foot"><a href="https://agience.ai/terms">Terms</a> · <a href="https://agience.ai/privacy">Privacy</a></div>
 </div>
 <script src="/web/bg.js"></script>
+<script src="/web/signin-reason.js"></script>
 <script src="/web/authorize.js"></script></body></html>"""
 
 _PASSWORD_BLOCK = """  <div id="local">
@@ -1580,9 +1611,8 @@ async def authorize_local_otp_verify(body: _LocalOTPVerify, db: Session = Depend
     if person is None:
         raise HTTPException(status_code=401, detail="User not found")
     refuse_if_deactivated(person)
-    # The same gate the federated path applies. Holding a valid OTP proves control of the mailbox,
-    # which is not the same question as being permitted to sign in here.
-    refuse_if_not_admitted(person)
+    # The allow-list was checked in `verify_otp`, the one path both code routes take: holding a
+    # valid code proves the mailbox, not that its holder is admitted here.
 
     # The code proves the mailbox, as on `/auth/otp/verify`: one helper confirms the address and
     # drops a password nobody proved.
@@ -1765,34 +1795,42 @@ class _LocalPasswordVerify(BaseModel):
     oauth_state: str
     identifier: _Identifier
     password: str
+    #: The browser's verification nonce: a link mailed to an unverified account signs in only it.
+    verify_nonce: _VerifyNonce = ""
 
 
-@auth_router.post("/authorize/password", dependencies=_PASSWORD_ON + _KDF_ADMISSION)
-async def authorize_local_password(
-    request: Request, body: _LocalPasswordVerify, db: Session = Depends(get_db)
-):
-    """Sign in with a password inside the authorization-code flow.
-
-    Distinct from `/auth/password/login`, which mints an access + refresh token directly — a
-    different grant that cannot complete PKCE, which is why the browser cannot use it here. This
-    endpoint proves the same credential and hands back an authorization code instead, useless
-    without the verifier the caller kept.
-
-    Every gate `/auth/password/login` applies is applied here too, each named at its call site: a
-    gate present on one password path and missing on the other would be a way around it, not a
-    smaller version of it.
-    """
-    auth_request = _pop_local_auth_request(body.oauth_state)
+#: What an unverified account's sign-in answers, from either password route: a 403 whose `error`
+#: tells the page this refusal mailed a link, unlike the other 403s sign-in can give.
+_UNVERIFIED_DETAIL = "Please verify your email to sign in. We've sent you a new verification link."
 
 
-    identifier = (body.identifier or "").strip()
-    password = body.password or ""
+class _EmailUnverified(Exception):
+    """Raised by `_prove_password` once it has mailed an unverified account a fresh link."""
+
+
+def _unverified_answer() -> JSONResponse:
+    return JSONResponse(status_code=403,
+                        content={"detail": _UNVERIFIED_DETAIL, "error": "email_unverified"})
+
+
+async def _prove_password(request: Request, db: Session, identifier: str, password: str,
+                          verify_nonce: str = ""):
+    """The person this identifier and password prove, through every gate a password sign-in
+    has; both password routes call it, so a gate on one is on the other. Raises the refusal:
+    400 for a blank field, 429 past the guess budget, 401
+    for a wrong pair (unknown account or wrong password, alike and alike in time), the
+    deactivated refusal, and `_EmailUnverified` once an unverified account (where its address
+    must be verified) has been mailed a link bound to `verify_nonce`.
+
+    Leaves the session's connection released (`_release_db`): a loaded object reads again on
+    access."""
+    identifier = (identifier or "").strip()
+    password = password or ""
     if not identifier or not password:
         raise HTTPException(status_code=400, detail="Username and password are required")
 
-    # The same guess budget `/auth/password/login` spends from, and the same 429. Two password
-    # endpoints counting into two budgets would be one budget an attacker gets twice. Charged here,
-    # before anything is awaited (see `_spend_password_attempt`).
+    # One guess budget for both routes, and one 429: two budgets would be one an attacker gets
+    # twice. Charged before anything is awaited (see `_spend_password_attempt`).
     _spend_password_attempt(identifier)
 
     if "@" in identifier:
@@ -1804,11 +1842,10 @@ async def authorize_local_password(
     _release_db(db)
 
     # The dummy verify is the answer to a timing oracle: returning early for an unknown account
-    # makes "no such user" measurably faster than "wrong password", which turns this endpoint into
-    # an account-enumerator that no message needs to leak. Same reason, same call, as
-    # `/auth/password/login`.
-    # The key derivation runs off the event loop, on its own limiter (`run_kdf`): it is
-    # deliberately slow, and on the loop it would stall every other request Origin is serving.
+    # makes "no such user" measurably faster than "wrong password", which turns this into an
+    # account-enumerator that no message needs to leak. The key derivation runs off the event
+    # loop, on its own limiter (`run_kdf`): it is deliberately slow, and on the loop it would
+    # stall every other request Origin is serving.
     if not stored_hash:
         await run_kdf(dummy_verify_password, password)
         _log_password_failure(identifier, "no such account or no password set")
@@ -1823,22 +1860,39 @@ async def authorize_local_password(
     # confirmation link below, so a deactivated account is mailed nothing.
     refuse_if_deactivated(person)
 
-    # This gate is why the account-linking rule holds. An unverified password account signing in
-    # here would still carry `email_verified=False`, but as a live session on an address nobody
-    # proved — and `person_service` does not link an unproven address to an existing Google
-    # identity. Skipping this gate would leave that check as the only thing standing between an
-    # unproven address and someone else's account.
+    # This gate is why the account-linking rule holds. An unverified password account signed in
+    # would carry `email_verified=False` as a live session on an address nobody proved, and
+    # `person_service` does not link an unproven address to an existing Google identity: skipping
+    # it would leave that check as the only thing between an unproven address and someone else's
+    # account. The link is sent inline (the refusal discards background tasks), bound to the
+    # browser's nonce, so it signs that browser in and the person recovers in one step.
     if not person.email_verified and email_verification_required(person.email):
-        # Mailed without a verification nonce, so the link verifies the address and signs nobody
-        # in. That is this flow's intended shape: the chooser page holds no session and has no
-        # storage the verify page reads, and the sign-in it was completing is still pending here
-        # (`_pop_local_auth_request` does not consume it), so after verifying, the person finishes
-        # on this same page with the password they just used.
-        await _send_verification_email(person, db=db, request=request)
-        raise HTTPException(
-            status_code=403,
-            detail="Please verify your email to sign in. We've sent you a new verification link.",
-        )
+        await _send_verification_email(person, verify_nonce, db=db, request=request)
+        raise _EmailUnverified()
+    return person
+
+
+@auth_router.post("/authorize/password", dependencies=_PASSWORD_ON + _KDF_ADMISSION)
+async def authorize_local_password(
+    request: Request, body: _LocalPasswordVerify, db: Session = Depends(get_db)
+):
+    """Sign in with a password inside the authorization-code flow.
+
+    Distinct from `/auth/password/login`, which mints an access + refresh token directly — a
+    different grant that cannot complete PKCE, which is why the browser cannot use it here. This
+    endpoint proves the same credential and hands back an authorization code instead, useless
+    without the verifier the caller kept.
+
+    Both routes prove the password through one `_prove_password`: a gate present on one password
+    path and missing on the other would be a way around it, not a smaller version of it.
+    """
+    auth_request = _pop_local_auth_request(body.oauth_state)
+    try:
+        person = await _prove_password(request, db, body.identifier, body.password, body.verify_nonce)
+    except _EmailUnverified:
+        # The pending request survives (`_pop_local_auth_request` does not consume it), so after
+        # verifying, the person can finish on this same page too.
+        return _unverified_answer()
 
     # The same admission gate the federated and OTP paths apply: holding the password proves who
     # you are, not that you are permitted here.
@@ -2904,15 +2958,13 @@ async def _grant_refresh_token(*, background_tasks: BackgroundTasks, refresh_tok
                  if k not in ("exp", "token_type", "iat", "jti", "fam")}
 
     # A deactivated person's refresh tokens stop here, whichever client they were minted for, and
-    # so does an account the allow-list no longer admits: refresh tokens live 30 days.
+    # so does an account the allow-list no longer admits: refresh tokens live 30 days. Deactivation
+    # itself revokes them (`person_service.deactivate`).
     if db is not None and payload.get("sub"):
         try:
             holder = person_service.get_user_by_id(db, str(payload["sub"]))
         except (ValueError, TypeError):
             holder = None
-        if holder is not None and getattr(holder, "deactivated_at", None) is not None:
-            _refresh_tokens.revoke_person(db, str(payload["sub"]))
-            db.commit()
         if holder is not None:
             refuse_if_deactivated(holder)
             refuse_if_not_admitted(holder)
@@ -3464,50 +3516,12 @@ async def password_login(
     payload: PasswordLoginRequest,
     db: Session = Depends(get_db),
 ):
-    identifier = (payload.identifier or "").strip()
-    password = payload.password or ""
-    if not identifier or not password:
-        raise HTTPException(status_code=400, detail="Username and password are required")
-
-    # Charged before anything is awaited (see `_spend_password_attempt`).
-    _spend_password_attempt(identifier)
-
-    if "@" in identifier:
-        user = person_service.get_user_by_email(db, identifier.lower())
-    else:
-        user = person_service.get_user_by_username(db, identifier)
-    stored_hash = user.password_hash if user else None
-    user_id = user.id if user else None
-    _release_db(db)
-
-    # Off the event loop, as in `authorize_local_password`.
-    if not stored_hash:
-        await run_kdf(dummy_verify_password, password)
-        _log_password_failure(identifier, "no such account or no password set")
-        raise HTTPException(status_code=401, detail="Invalid username or password")
-    if not await run_kdf(verify_password, password, stored_hash):
-        _log_password_failure(identifier, "wrong password")
-        raise HTTPException(status_code=401, detail="Invalid username or password")
-
-    guess_budget.clear_password_failures(identifier)
-    await _upgrade_password_hash_if_stale(db, user_id, stored_hash, password)
-    # After the password, so only its holder learns the account is deactivated; before the
-    # confirmation link below, so a deactivated account is mailed nothing.
-    refuse_if_deactivated(user)
-
-    # Block sign-in until the email is verified (when verification is required for
-    # this email). Resend the link inline (await) so the user recovers in one step.
-    # `error: email_unverified` tells the page this 403 mailed a link, unlike the
-    # other 403s sign-in can give.
-    if not user.email_verified and email_verification_required(user.email):
-        await _send_verification_email(user, payload.verify_nonce, db=db, request=request)
-        return JSONResponse(
-            status_code=403,
-            content={
-                "detail": "Please verify your email to sign in. We've sent you a new verification link.",
-                "error": "email_unverified",
-            },
-        )
+    try:
+        user = await _prove_password(request, db, payload.identifier, payload.password,
+                                     payload.verify_nonce)
+    except _EmailUnverified:
+        return _unverified_answer()
+    user_id = user.id
 
     user_data = person_token_claims(
         user, client_id=getattr(config, "PLATFORM_CLIENT_ID", "platform"),
@@ -3900,76 +3914,62 @@ def _verification_url(user, nonce: str = "") -> str:
     return f"{config.FACET_URI.rstrip('/')}/verify-email?token={token}"
 
 
+def _verification_mail(
+    user, nonce: str = "", db: Optional[Session] = None, request: Optional[Request] = None,
+) -> Optional[Tuple[str, str]]:
+    """The verification mail to deliver, as `(address, link)`, or None when there is none to send:
+    no address, held by the address's allowance (FR-027: one link a day, none once the account is a
+    week unproven), or past the unauthenticated mail budget.
+
+    With `request`, the mail is charged to that budget (`_mail_send_admitted`) and dropped silently
+    past it; a caller that has charged it already passes none. With `db`, the session's connection
+    is released (`_release_db`) once the address and link are read, whether or not a mail is to be
+    sent; an account with no address leaves it open."""
+    email = getattr(user, "email", None)
+    if not email:
+        return None
+    try:
+        if not signup_guard.verification_mail_admitted(email, getattr(user, "created_time", None)):
+            logger.info("verification email held for address %s", _log_tag(email.strip().lower()))
+            return None
+        if request is not None and _mail_send_admitted(
+            request, email.strip().lower(), "verification email"
+        ) is None:
+            return None
+        return email, _verification_url(user, nonce)
+    finally:
+        if db is not None:
+            _release_db(db)
+
+
 def _queue_verification_email(
     background_tasks: BackgroundTasks, user, nonce: str = "", db: Optional[Session] = None,
     request: Optional[Request] = None,
 ) -> Optional[str]:
-    """Queue the verification email as a background task (for 2xx responses, where
-    background tasks actually run). No-op for accounts without an email. Returns the address
-    queued to, read before any release, whether or not the budget let it go.
-
-    With `request`, the send is charged to the unauthenticated mail budget (`_mail_send_admitted`)
-    and dropped silently past it; a caller that has charged it already passes none.
-
-    With `db`, the session's connection is released (`_release_db`) once the address and link are
-    read: the send runs after the response, and the session is closed only after it."""
-    email = getattr(user, "email", None)
-    if not email:
-        return None
-    if not signup_guard.verification_mail_admitted(email, getattr(user, "created_time", None)):
-        # FR-027: one link a day per address, and none once the account is a week unproven.
-        logger.info("verification email held for address %s", _log_tag(email.strip().lower()))
-        if db is not None:
-            _release_db(db)
-        return email
-    if request is not None and _mail_send_admitted(
-        request, email.strip().lower(), "verification email"
-    ) is None:
-        if db is not None:
-            _release_db(db)
-        return email
-    url = _verification_url(user, nonce)
-    if db is not None:
-        _release_db(db)
-    background_tasks.add_task(email_service.send_email_verification, email, url,
-                              _mail_context(request))
+    """Queue the verification mail (`_verification_mail`) as a background task, for 2xx responses,
+    where background tasks run. Returns the account's address, read before any release, whether or
+    not a mail was queued."""
+    email = getattr(user, "email", None) or None
+    mail = _verification_mail(user, nonce, db, request)
+    if mail:
+        background_tasks.add_task(email_service.send_email_verification, *mail,
+                                  _mail_context(request))
     return email
 
 
 async def _send_verification_email(
     user, nonce: str = "", db: Optional[Session] = None, request: Optional[Request] = None
 ) -> None:
-    """Send the verification email inline (await). Used on the login-block path,
-    where the handler raises and FastAPI would discard background tasks.
-    Best-effort: a send failure must not change the 403 the user sees.
-
-    With `request`, the send is charged to the unauthenticated mail budget (`_mail_send_admitted`)
-    and dropped silently past it.
-
-    With `db`, the session's connection is released (`_release_db`) once the address and link are
-    read, before the send is awaited."""
-    email = getattr(user, "email", None)
-    if not email:
+    """Send the verification mail (`_verification_mail`) inline, on the login-block path, where the
+    handler raises and FastAPI would discard background tasks. Best-effort: a send failure does not
+    change the 403 the user sees."""
+    mail = _verification_mail(user, nonce, db, request)
+    if not mail:
         return
-    if not signup_guard.verification_mail_admitted(email, getattr(user, "created_time", None)):
-        # FR-027: one link a day per address, and none once the account is a week unproven.
-        logger.info("verification email held for address %s", _log_tag(email.strip().lower()))
-        if db is not None:
-            _release_db(db)
-        return
-    if request is not None and _mail_send_admitted(
-        request, email.strip().lower(), "verification email"
-    ) is None:
-        if db is not None:
-            _release_db(db)
-        return
-    url = _verification_url(user, nonce)
-    if db is not None:
-        _release_db(db)
     try:
-        await email_service.send_email_verification(email, url, _mail_context(request))
+        await email_service.send_email_verification(*mail, _mail_context(request))
     except Exception:
-        logger.warning("Failed to send verification email to address %s", _log_tag(email.lower()),
+        logger.warning("Failed to send verification email to address %s", _log_tag(mail[0].lower()),
                        exc_info=True)
 
 

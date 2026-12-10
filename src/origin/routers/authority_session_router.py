@@ -516,9 +516,12 @@ async def mail_invite(invite_id: str, request: Request, body: dict = Body(...),
 
     from origin import config
     from origin.models.authority_ledger import InviteAddress
+    from origin.models.authority_ledger import AuthorityGrant
     from origin.services import authority_ledger, email_service
 
     person, owner, email = _invite_sender(request, db, body)
+    if db.get(AuthorityGrant, invite_id) is None:
+        return await _mail_core_invite(invite_id, person, owner, email, body, db)
     inv = _live_invite(db, invite_id)
     if str(inv.created_by or "") != person:
         raise HTTPException(status_code=404, detail="no live invite with this id that you made")
@@ -538,6 +541,55 @@ async def mail_invite(invite_id: str, request: Request, body: dict = Body(...),
         db.commit()
     return {"invite_id": invite_id, "resource_id": inv.resource_id, "resource_name": name,
             "email": email}
+
+
+async def _mail_core_invite(invite_id: str, person: str, owner, email: str, body: dict,
+                            db: Session) -> dict:
+    """Mail an invite made at Mantle on an item only its core holds, which Origin's ledger never
+    sees (B-7107): kept as a core invite (`services.core_invites`), about the person it goes to and
+    nothing about reach, then mailed as any invite. The core checks the token when it is claimed."""
+    from origin import config
+    from origin.services import core_invites, email_service
+
+    token, resource_id = body.get("token"), body.get("resource_id")
+    if not isinstance(token, str) or not token:
+        raise HTTPException(status_code=400, detail="token is the invite's claim token")
+    if not isinstance(resource_id, str) or not resource_id or len(resource_id) > 128:
+        raise HTTPException(status_code=404, detail="Origin holds no grant with this id")
+    name = " ".join(str(body.get("resource_name") or "").split())[:120] or "a shared item"
+    try:
+        row = core_invites.record(db, invite_id=invite_id, inviter=person, email=email, token=token,
+                                  resource_id=resource_id, resource_name=name)
+    except ValueError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    if not core_invites.pending(row):
+        raise HTTPException(status_code=404, detail="no live invite with this id that you made")
+    link = f"{(config.APP_URI or config.ORIGIN_URI).rstrip('/')}/invite/{token}"
+    if not await email_service.send_invite(email, _display_name(db, person), row.resource_name,
+                                           link, from_email=owner.email):
+        raise HTTPException(status_code=502, detail="the invite could not be mailed: revoke it")
+    return {"invite_id": invite_id, "resource_id": row.resource_id,
+            "resource_name": row.resource_name, "email": email}
+
+
+def _core_invite_view(db: Session, person: str, row) -> dict:
+    """What a core invite is, for the person opening it: as `invite-context` answers a ledger
+    invite. Origin holds no actions for it (the core does), so none are given."""
+    from origin.services import core_invites
+    return {"invite_id": row.invite_id, "resource_id": row.resource_id,
+            "resource_name": row.resource_name, "actions": [], "expires_at": None,
+            "state": core_invites.state_for(row, person),
+            "for_you": core_invites.names(db, person, row),
+            "address_verified": _verified(db, person)}
+
+
+def _core_claim(db: Session, person: str, row, token=None) -> dict:
+    from origin.services import core_invites
+    try:
+        return core_invites.claim(db, row, person, token)
+    except core_invites.ClaimRefused as exc:
+        logger.warning("core invite claim refused for %s: %s", person, exc.detail)
+        raise HTTPException(status_code=exc.status, detail=exc.detail)
 
 
 def _is_uuid(value: str) -> bool:
@@ -594,8 +646,13 @@ def invite_context(request: Request, body: dict = Body(...), db: Session = Depen
     """What an invite is, for the person opening its link: shown only in a session, and carrying
     nothing that claims it."""
     from origin.models.authority_ledger import AuthorityGrant
+    from origin.services import core_invites
     person = _person(request, db)
-    inv = _invite_by_token(db, body.get("token"))
+    token = body.get("token")
+    core = core_invites.by_token(db, token) if isinstance(token, str) and token else None
+    if core is not None:
+        return _core_invite_view(db, person, core)
+    inv = _invite_by_token(db, token)
     v = _grant_view(inv)
     state = v["state"]
     if state == "active":
@@ -675,6 +732,11 @@ def incoming_invites(request: Request, db: Session = Depends(get_db)):
             out.append({"invite_id": inv.grant_id, "resource_id": inv.resource_id,
                         "actions": v["actions"], "expires_at": v["expires_at"],
                         "from": _inviter(db, inv.created_by)})
+    from origin.services import core_invites
+    for row in core_invites.incoming(db, person):
+        out.append({"invite_id": row.invite_id, "resource_id": row.resource_id,
+                    "resource_name": row.resource_name, "actions": [], "expires_at": None,
+                    "from": _inviter(db, row.inviter)})
     return {"invites": out}
 
 
@@ -686,8 +748,11 @@ def accept_invite(invite_id: str, request: Request, db: Session = Depends(get_db
     path, so Mantle's feed applies it like any claim."""
     import uuid as _uuid
 
-    from origin.services import authority_ledger
+    from origin.services import authority_ledger, core_invites
     person = _person(request, db)
+    core = core_invites.by_id(db, invite_id)
+    if core is not None:
+        return _core_claim(db, person, core)
     inv = _live_invite(db, invite_id)
     if not _for_me(db, person, inv):
         raise HTTPException(status_code=403, detail="this invite does not name you; an invite to "
@@ -705,7 +770,14 @@ def accept_invite(invite_id: str, request: Request, db: Session = Depends(get_db
 def decline_invite(invite_id: str, request: Request, db: Session = Depends(get_db)):
     """The invite's target declines it (FR-004). The invite is retired, so no one can claim it, and
     its sender's sharing dialog shows it as declined."""
+    from origin.services import core_invites
     person = _person(request, db)
+    core = core_invites.by_id(db, invite_id)
+    if core is not None:
+        if not core_invites.names(db, person, core) or not core_invites.pending(core):
+            raise HTTPException(status_code=403, detail="this invite does not name you")
+        core_invites.decline(db, core)
+        return {"invite_id": invite_id, "state": "retired"}
     inv = _live_invite(db, invite_id)
     if not _for_me(db, person, inv):
         raise HTTPException(status_code=403, detail="this invite does not name you")
@@ -723,8 +795,13 @@ def session_claim(request: Request, body: dict = Body(...), db: Session = Depend
 
     from origin.services import authority_ledger
 
+    from origin.services import core_invites
+
     person = _person(request, db)
     token = body.get("token")
+    core = core_invites.by_token(db, token) if isinstance(token, str) and token else None
+    if core is not None:
+        return _core_claim(db, person, core, token)
     inv = _invite_by_token(db, token)
     if inv.state != "active" or inv.effect != "allow":
         raise HTTPException(status_code=404, detail="no live invite for this token")

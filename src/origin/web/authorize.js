@@ -5,7 +5,11 @@ async function post(url, body){
   const r = await fetch(url, {method:"POST", headers:{"content-type":"application/json"},
                              body: JSON.stringify(body)});
   const d = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(d.detail || ("request failed (" + r.status + ")"));
+  if (!r.ok) {
+    const err = new Error(d.detail || ("request failed (" + r.status + ")"));
+    err.error = d.error;
+    throw err;
+  }
   return d;
 }
 const $ = (s) => document.querySelector(s);
@@ -17,10 +21,16 @@ const pwForm = $("#pwForm");
 if (pwForm) pwForm.onsubmit = async (e) => {
   e.preventDefault();
   const btn = $("#pwBtn"); btn.disabled = true; say("");
+  const id = $("#identifier").value.trim(), nonce = newNonce();
   try {
-    finish(await post("/auth/authorize/password", {oauth_state: S,
-      identifier: $("#identifier").value.trim(), password: $("#password").value}));
-  } catch (err) { say(err.message, "err"); btn.disabled = false; }
+    finish(await post("/auth/authorize/password", {oauth_state: S, verify_nonce: nonce,
+      identifier: id, password: $("#password").value}));
+  } catch (err) {
+    /* Only the unverified refusal mailed a link, bound to this nonce: stash it where
+       /verify-email reads it, so the link signs this browser in. */
+    if (err.error === "email_unverified") stash(nonce, id.indexOf("@") > 0 ? id : "");
+    say(err.message, "err"); btn.disabled = false;
+  }
 };
 
 const otpToggle = $("#otpToggle");
@@ -70,13 +80,19 @@ fetch("/auth/signup-form", {cache: "no-store"}).then((r) => r.json())
   .then((d) => { FORM_TOKEN = (d && d.form_token) || ""; }).catch(() => {});
 /* The verification nonce, kept where /verify-email reads it (`stashVerification` in app.js): the
    emailed link signs in only this browser, and asks it for no password. */
-function stashNonce(email){
+function newNonce(){
   const v = new Uint8Array(32); crypto.getRandomValues(v);
-  const n = Array.from(v, (b) => b.toString(16).padStart(2, "0")).join("");
+  return Array.from(v, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+function stash(n, email){
   try {
     localStorage.setItem("agience.verify", JSON.stringify({n, e: (email || "").toLowerCase(),
       rd: "", st: "", ts: Date.now()}));
   } catch (_) {}
+}
+function stashNonce(email){
+  const n = newNonce();
+  stash(n, email);
   return n;
 }
 const regForm = $("#regForm");

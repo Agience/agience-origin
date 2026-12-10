@@ -26,14 +26,16 @@ from origin.main import app
 from origin.services.dependencies import get_auth
 from origin.services.operator_console import get_console_auth
 from origin.routers.scim_router import get_scim_provider
+from origin.routers.universal_logout_router import get_logout_provider
 
 #: The authenticators. `get_auth` everywhere; `get_console_auth` (the operator console's own token,
 #: an audience no other service receives) on `/oracle/*` alone, which by decision (John,
 #: 2026-11-01) must not accept an ordinary access token. `_require_operator` is still not one: it
 #: is the authorization and step-up on top of the console's authentication. `get_scim_provider`
 #: (an identity provider's SCIM credential, a server credential with the `scim` scope) on
-#: `/scim/v2/*` alone.
-AUTHENTICATORS = {get_auth, get_console_auth, get_scim_provider}
+#: `/scim/v2/*` alone. `get_logout_provider` (a provider's Universal Logout credential, a server
+#: credential with the `universal_logout` scope) on its one route, `/auth/global-token-revocation`.
+AUTHENTICATORS = {get_auth, get_console_auth, get_scim_provider, get_logout_provider}
 
 
 # =============================================================================
@@ -98,6 +100,8 @@ PUBLIC = {
         "one who reaches invoke on New accounts receive; it files an approval request and grants nothing",
     ("POST", "/auth/me/authority/new-accounts-receive/backfill/{req_id}/run"): "the run, in the Origin "
         "session of the one the approved note is addressed to; each grant spends the note once",
+    ("POST", "/ssf/events"): "the identity provider's Security Event Tokens: each is signed by the "
+                             "provider and checked against its keys; one that does not verify changes nothing",
     ("GET", "/auth/not-before"): "the signed not-before list peers enforce: person ids and times only, "
                                  "public like the JWKS (review 11, M2)",
     ("GET", "/"): _SHELL,
@@ -247,6 +251,8 @@ def test_every_route_requires_auth_unless_declared_public(method, path):
             f"{method} {path}: the console token is for /oracle/* and server credentials")
     assert (get_scim_provider in deps) == path.startswith("/scim/v2/"), (
         f"{method} {path}: a SCIM credential is accepted on /scim/v2/* alone, and every SCIM route takes it")
+    assert (get_logout_provider in deps) == (path == "/auth/global-token-revocation"), (
+        f"{method} {path}: a Universal Logout credential is accepted on its one route alone")
     assert deps & AUTHENTICATORS, (
         "%s %s does not reach get_auth, directly or through a sub-dependency. If it is meant to "
         "answer without authentication, add it to PUBLIC in this file WITH A REASON — do not "

@@ -50,6 +50,7 @@ from sqlalchemy.orm import Session
 from origin import config
 from origin.models.agent_approval import AgentApproval
 from origin.services import authority_ledger
+from origin.services.token_window import short_lived
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +65,6 @@ APPROVAL_TYP = "agent-approval+jwt"
 AGENT_SCOPE = "mantle:agent"
 #: The longest a signed ask, a revoke, or the session's actor assertion may live.
 SIGNED_MAX_TTL = 300
-SKEW = 30
 APPROVAL_MAX_DAYS = authority_ledger.AGENT_WINDOW_MAX_DAYS
 AGENT_TYPE = "application/vnd.agience.agent+json"
 APPROVAL_TYPE = "application/vnd.agience.approval+json"
@@ -115,12 +115,7 @@ def _self_signed(token: str, typ: str) -> tuple:
                              options={"verify_aud": False, "verify_exp": False})
     except Exception:  # noqa: BLE001
         raise Refused("the signed request does not verify")
-    now = datetime.now(timezone.utc).timestamp()
-    iat, exp = claims.get("iat"), claims.get("exp")
-    if (claims.get("aud") not in endpoints()
-            or not isinstance(iat, (int, float)) or not isinstance(exp, (int, float))
-            or exp <= now or exp - iat > SIGNED_MAX_TTL
-            or iat > now + SKEW or exp > now + SIGNED_MAX_TTL):
+    if claims.get("aud") not in endpoints() or not short_lived(claims, SIGNED_MAX_TTL):
         raise Refused("the signed request is for this endpoint and minutes long")
     if not isinstance(claims.get("jti"), str) or not claims["jti"]:
         raise Refused("the signed request has no jti")

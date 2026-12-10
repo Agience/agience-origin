@@ -57,6 +57,7 @@ from sqlalchemy.orm import Session
 from origin import config
 from origin.models.key_custody import KeyCustodyDelegation, KeyCustodyRelease
 from origin.models.person import Person
+from origin.services.token_window import short_lived
 
 #: The scope and audience of a background delegation.
 SHARE_RELEASE_SCOPE = "custody.share.release"
@@ -199,10 +200,9 @@ def verify_share_credential(db: Session, token: str) -> VerifiedCredential:
             return _verify_seed(db, payload, subject)
         if scope != SHARE_RELEASE_SCOPE or aud != PLATFORM_AUDIENCE:
             raise CredentialRefused("a delegation issued for another purpose")
-        iat, exp = payload.get("iat"), payload.get("exp")
-        if not isinstance(iat, (int, float)) or not isinstance(exp, (int, float)) \
-                or exp - iat > MAX_BACKGROUND_TTL:
-            raise CredentialRefused(f"a background delegation living over {MAX_BACKGROUND_TTL}s")
+        if not short_lived(payload, MAX_BACKGROUND_TTL):
+            raise CredentialRefused(
+                f"a background delegation not issued now or living over {MAX_BACKGROUND_TTL}s")
         row = db.get(KeyCustodyDelegation, str(payload.get("jti") or ""))
         if row is None or row.subject != subject:
             raise CredentialRefused("a background delegation Origin did not mint")
@@ -225,9 +225,9 @@ def _verify_narrowed(db: Session, token: str, payload: dict, subject: str) -> Ve
     scopes = tuple(sorted(set(str(payload.get("scope") or "").split())))
     if not scopes or not set(scopes) <= NARROWED_SCOPES:
         raise CredentialRefused("a narrowed delegation carrying scopes Ember's acts do not name")
-    iat, exp = payload.get("iat"), payload.get("exp")
-    if not isinstance(iat, (int, float)) or not isinstance(exp, (int, float))             or exp - iat > MAX_NARROWED_TTL:
-        raise CredentialRefused(f"a narrowed delegation living over {MAX_NARROWED_TTL}s")
+    if not short_lived(payload, MAX_NARROWED_TTL):
+        raise CredentialRefused(
+            f"a narrowed delegation not issued now or living over {MAX_NARROWED_TTL}s")
     if not payload.get("jti"):
         raise CredentialRefused("a narrowed delegation with no jti")
     _live_person(db, subject)
@@ -241,10 +241,9 @@ def _verify_seed(db: Session, payload: dict, subject: str) -> VerifiedCredential
     from origin import service_identity
     from origin.models.key_custody import SeedCredential
 
-    iat, exp = payload.get("iat"), payload.get("exp")
-    if not isinstance(iat, (int, float)) or not isinstance(exp, (int, float)) \
-            or exp - iat > MAX_SEED_TTL:
-        raise CredentialRefused(f"a seed credential living over {MAX_SEED_TTL}s")
+    if not short_lived(payload, MAX_SEED_TTL):
+        raise CredentialRefused(
+            f"a seed credential not issued now or living over {MAX_SEED_TTL}s")
     row = db.get(SeedCredential, str(payload.get("jti") or ""))
     if row is None or row.subject != subject:
         raise CredentialRefused("a seed credential the operator did not mint")
@@ -316,10 +315,9 @@ def _bounded_delegation(db: Session, payload: dict, subject: str) -> None:
     been revoked."""
     from origin.models.key_custody import DelegationRecord
 
-    iat, exp = payload.get("iat"), payload.get("exp")
-    if not isinstance(iat, (int, float)) or not isinstance(exp, (int, float)) \
-            or exp - iat > MAX_PERSON_DELEGATION_TTL:
-        raise CredentialRefused(f"a delegation living over {MAX_PERSON_DELEGATION_TTL}s")
+    if not short_lived(payload, MAX_PERSON_DELEGATION_TTL):
+        raise CredentialRefused(
+            f"a delegation not issued now or living over {MAX_PERSON_DELEGATION_TTL}s")
     jti = payload.get("jti")
     row = db.get(DelegationRecord, str(jti)) if isinstance(jti, str) and jti else None
     if row is None or row.subject != subject:
@@ -423,10 +421,9 @@ def verify_job_credential(db: Session, token: str, *, rc=None) -> VerifiedCreden
     if persona.kind != "person":
         raise CredentialRefused("a platform purpose's delegation carries no job grant")
     claims = persona.claims                 # verified once, by verify_persona_credential
-    iat, exp = claims.get("iat"), claims.get("exp")
-    if not isinstance(iat, (int, float)) or not isinstance(exp, (int, float)) \
-            or exp - iat > MAX_PERSON_DELEGATION_TTL + 5:
-        raise CredentialRefused(f"a job's delegation living over {MAX_PERSON_DELEGATION_TTL}s")
+    if not short_lived(claims, MAX_PERSON_DELEGATION_TTL + 5):
+        raise CredentialRefused(
+            f"a job's delegation not issued now or living over {MAX_PERSON_DELEGATION_TTL}s")
     reach = claims.get("job_reach")
     if not isinstance(reach, list) or not reach:
         raise CredentialRefused("a job's delegation with no reach")

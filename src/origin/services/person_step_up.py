@@ -9,6 +9,11 @@ So each such request carries a step-up by a method the person already has, bound
 * With a passkey: `options` returns a WebAuthn challenge whose first 32 bytes are the request's
   digest, for this person's passkeys, user verification required, single-use. The request sends
   `X-Step-Up: <b64url {"challenge", "credential"}>`, as the operator console's step-up does.
+* Where the node's identity provider takes approvals (OpenID CIBA) and the person holds an
+  identity there, the step-up is an approval on their own device (`services.provider_approval`):
+  `options` asks the provider, naming the action, and returns a ticket. The request sends
+  `X-Step-Up: approval:<ticket>`; it is taken only once the person approved, and a denial or a
+  time-out leaves it refused. No passkey or re-sign-in stands in for it there.
 * With none: `options` returns a ticket and a URL on Origin. The person opens it
   (`/auth/reauth/start`) and signs in again through the ordinary sign-in pages, with Origin's own
   client, redirect and a PKCE verifier only this table holds. The sign-in's code comes back to
@@ -234,6 +239,16 @@ def options(db: Session, person_id: str, method: str, path: str, body_sha256: st
         raise HTTPException(status_code=403, detail="the operator's passkeys change only through "
                             "the operator console")
     digest = hashlib.sha256(f"{method.upper()}\n{path}\n{body_hash}".encode("utf-8")).digest()
+    from origin.services import provider_approval
+    if provider_approval.offered(db, person_id):
+        action = _action(method, path, body, person_id)
+        pending = provider_approval.ask(db, person_id, action, {"method": method.upper(), "path": path})
+        ticket = secrets.token_urlsafe(32)
+        db.add(PersonStepUp(ticket=ticket, person_id=str(person_id), digest=digest.hex(),
+                            verifier=provider_approval.PREFIX + pending.auth_req_id,
+                            describe=action[:256], session_sha256=session_sha256))
+        db.commit()
+        return {"kind": "approval", "ticket": ticket, "action": action, "interval": pending.interval}
     creds = db_passkeys.list_for_person(db, person_id)
     if creds:
         opts = generate_authentication_options(
@@ -250,14 +265,7 @@ def options(db: Session, person_id: str, method: str, path: str, body_sha256: st
                              person_id=person_id, ttl_seconds=_CHALLENGE_TTL_SECONDS)
         db.commit()
         # The page shows this before it asks for the passkey (review 10, R10).
-        try:
-            action = _describe(method.upper(), path, body, str(person_id))
-        except HTTPException:
-            # A job grant or a key is always named (its body, or the person's own it stops).
-            if path.startswith(("/auth/me/job-grants", "/auth/me/keys")):
-                raise
-            action = "change how you sign in"
-        return {"kind": "passkey", "options": encoded, "action": action}
+        return {"kind": "passkey", "options": encoded, "action": _action(method, path, body, person_id)}
     if session_person is None or session_person != str(person_id):
         raise HTTPException(status_code=403, detail="a re-authentication is started only on "
                             "Origin's own page, in your Origin session")
@@ -276,6 +284,17 @@ def options(db: Session, person_id: str, method: str, path: str, body_sha256: st
         return {"kind": "reauth", "ticket": ticket, "url": start_location(db, ticket)}
     return {"kind": "reauth", "ticket": ticket,
             "url": f"{_base()}/auth/reauth/start?{urlencode({'ticket': ticket})}"}
+
+
+def _action(method: str, path: str, body: Optional[str], person_id: str) -> str:
+    """The action a step-up is for, as the person is shown it."""
+    try:
+        return _describe(method.upper(), path, body, str(person_id))
+    except HTTPException:
+        # A job grant or a key is always named (its body, or the person's own it stops).
+        if path.startswith(("/auth/me/job-grants", "/auth/me/keys")):
+            raise
+        return "change how you sign in"
 
 
 def _live(db: Session, ticket: str) -> Optional[PersonStepUp]:
@@ -408,6 +427,10 @@ async def require(request: Request, db: Session, person_id: str) -> None:
     query = f"?{request.url.query}" if request.url.query else ""
     digest = request_digest(request.method, request.url.path + query, body)
     header = request.headers.get(HEADER, "").strip()
+    from origin.services import provider_approval
+    if provider_approval.offered(db, person_id):
+        _require_approval(db, person_id, header, digest)
+        return
     has_passkey = bool(db_passkeys.list_for_person(db, person_id))
     if header.startswith("reauth:"):
         if has_passkey:
@@ -445,12 +468,38 @@ async def require(request: Request, db: Session, person_id: str) -> None:
         raise HTTPException(status_code=403, detail="the step-up failed")
 
 
+def _require_approval(db: Session, person_id: str, header: str, digest: bytes) -> None:
+    """The request carries an approval ticket for itself that the person approved at their
+    provider; its proof is recorded and the ticket spent. 409 while they have not answered."""
+    from origin.services import provider_approval
+    if not header.startswith("approval:"):
+        raise HTTPException(status_code=403, detail="approve this on your device: ask POST "
+                            "/auth/me/step-up-options, then send X-Step-Up: approval:<ticket>")
+    row = _live(db, header[len("approval:"):])
+    if (row is None or row.person_id != str(person_id)
+            or not str(row.verifier).startswith(provider_approval.PREFIX)
+            or not hmac.compare_digest(row.digest, digest.hex())):
+        raise HTTPException(status_code=403, detail="the approval was not for this request, or has lapsed")
+    expires = _aware(row.created_time) + timedelta(minutes=TICKET_MINUTES)
+    proof = provider_approval.settle(str(row.verifier)[len(provider_approval.PREFIX):], expires)
+    now = _now()
+    spent = db.execute(update(PersonStepUp).where(
+        PersonStepUp.ticket == row.ticket, PersonStepUp.spent_time.is_(None))
+        .values(spent_time=now, proven_time=now, proof_acr=proof["acr"],
+                proof_auth_time=proof["auth_time"]))
+    db.commit()
+    if spent.rowcount != 1:
+        raise HTTPException(status_code=403, detail="the approval is spent")
+
+
 def job_grant_needs_step_up(db: Session, person_id: str) -> bool:
     """Whether approving or stopping a job grant needs a step-up beyond the person's Origin session.
     The one place a local policy tightens it. John, 2026-11-12: a valid signed-in session is
     enough ("if you're logged in, don't ask to log in again"); a passkey is optional and, when the
-    person uses one, adds strength."""
-    return False
+    person uses one, adds strength. Where the person's identity provider takes approvals, every job
+    grant waits for one (`services.provider_approval`)."""
+    from origin.services import provider_approval
+    return provider_approval.offered(db, person_id)
 
 
 async def require_for_job_grant(request: Request, db: Session, person_id: str) -> None:

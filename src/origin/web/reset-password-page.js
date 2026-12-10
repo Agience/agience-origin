@@ -29,7 +29,8 @@ $("#reqForm") && $("#reqForm").addEventListener("submit", async (e)=>{
 $("#confForm") && $("#confForm").addEventListener("submit", async (e)=>{
   e.preventDefault();
   if ($("#np").value !== $("#np2").value) { show("Passwords do not match.","err"); return; }
-  if ($("#np").value.length < 12) { show("Password must be at least 12 characters.","err"); return; }
+  const min = Number($("#np").dataset.minlen);
+  if ($("#np").value.length < min) { show("Password must be at least " + min + " characters.","err"); return; }
   const b=$("#confBtn"); b.disabled=true; show("Updating…");
   const r = await post("/auth/password/reset-confirm", { token, new_password: $("#np").value });
   if (r.ok) { $("#confirm").classList.add("hidden"); show("Password updated ✓ — redirecting to sign in…","ok"); setTimeout(()=>location.href="/",1400); return; }

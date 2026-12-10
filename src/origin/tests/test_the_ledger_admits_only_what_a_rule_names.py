@@ -171,6 +171,18 @@ def test_after_cutover_a_bootstrap_states_only_the_listed_unseen_ids(custody_cli
     af.ok(af.submit(custody_client, listed, af.grant("g-old", "someone", "Old"), bootstrap=True))
 
 
+def test_after_cutover_a_bootstrap_places_an_unseen_member_under_a_held_collection(
+        custody_client, world, monkeypatch):
+    """A collection made before the ledger, under one the ledger holds, comes in with its place:
+    the edge states only the unseen member. An edge into a held id still states it."""
+    listed = af.open_bootstrap(custody_client, af.operator(monkeypatch), ids=["Old", "Old2"])
+    af.ok(af.submit(custody_client, listed, af.edge("W", "Old"), bootstrap=True))
+    r = af.submit(custody_client, listed, af.edge("Old2", "W", origin=False), bootstrap=True)
+    assert r.status_code == 403 and "already holds" in r.json()["detail"]
+    r = af.submit(custody_client, listed, af.edge("W", "Unlisted"), bootstrap=True)
+    assert r.status_code == 403 and "states those ids only" in r.json()["detail"]
+
+
 def test_a_bootstrap_credential_serves_one_batch(custody_client, monkeypatch):
     boot = af.open_bootstrap(custody_client, af.operator(monkeypatch))
     af.ok(af.submit(custody_client, boot, af.root("Old"), bootstrap=True))

@@ -215,16 +215,6 @@ async def deliver_otp(email: str, code: str, context: str = "") -> bool:
     return True
 
 
-async def request_otp(db: Session, email: str) -> bool:
-    """Issue a code and mail it inline (`issue_otp`, then `deliver_otp`): True when a code went
-    out. The HTTP routes do not use this; they answer before the mail is sent and never say
-    whether a code was issued."""
-    code = await issue_otp(db, email)
-    if code is None:
-        return False
-    return await deliver_otp(email, code)
-
-
 async def verify_otp(db: Session, email: str, code: str) -> Optional[str]:
     """Verify an OTP code. Returns person_id on success.
 

@@ -45,6 +45,7 @@ from origin.routers.oracle_router import oracle_router
 from origin.routers.key_share_router import delegation_router, key_share_router
 from origin.routers.authority_router import authority_router
 from origin.services import account_notify
+from origin.services import agent_directory, provider_approval
 from origin.services import identity_mode
 from origin.services import loop_watch
 from origin.services import manifest as manifest_loader
@@ -239,6 +240,18 @@ def _apply_db_settings_to_config() -> None:
     config.CUSTOM_OIDC_REDIRECT_URI = _pref("auth.oidc.redirect_uri")
     config.CUSTOM_OIDC_SCOPES = _pref("auth.oidc.scopes", default="openid email profile")
 
+    config.IDP_PROVIDER = _pref("auth.idp.provider")
+    config.IDP_LABEL = _pref("auth.idp.label")
+    config.IDP_ORG = _pref("auth.idp.org")
+    config.IDP_AUTHORIZATION_SERVER = _pref("auth.idp.authorization_server")
+    config.IDP_ISSUER = _pref("auth.idp.issuer")
+    config.IDP_CLIENT_ID = _pref("auth.idp.client_id")
+    config.IDP_CLIENT_SECRET = _pref("auth.idp.client_secret", secret=True)
+    config.IDP_DIRECTORY_CLIENT_ID = _pref("auth.idp.directory_client_id")
+    config.IDP_DIRECTORY_KEY = _pref("auth.idp.directory_key", secret=True)
+    config.IDP_REDIRECT_URI = _pref("auth.idp.redirect_uri")
+    config.IDP_CAPABILITIES = _pref("auth.idp.capabilities")
+
     config.IDENTITY_PROVIDER = _pref("auth.identity_provider", default="origin")
 
     # Branding / URIs — Origin signs JWTs with `iss = AUTHORITY_ISSUER`, settled below from the
@@ -419,6 +432,8 @@ async def lifespan(app: FastAPI):
         account_notify.install()
         _apply_db_settings_to_config()
     reload_oauth_providers()
+    agent_directory.from_config()
+    provider_approval.from_config()
 
     sweep = resend = None
     if os.getenv("ORIGIN_SKIP_DB_SETTINGS") != "1":
@@ -629,6 +644,12 @@ async def _pages_are_never_framed(request: Request, call_next):
     return response
 
 
+# A request over `ORIGIN_SLOW_REQUEST_S` is logged with its route template and how long it held a
+# database connection. Added last, so it is outermost and times the whole request.
+from origin.services.slow_requests import SlowRequests  # noqa: E402
+app.add_middleware(SlowRequests)
+
+
 # ---------------------------------------------------------------------------
 # Global exception handler — keep tracebacks out of HTTP responses.
 # ---------------------------------------------------------------------------
@@ -675,6 +696,12 @@ from origin.routers.scim_router import scim_error_handler, scim_router  # noqa: 
 from origin.services.scim import ScimError  # noqa: E402
 app.add_exception_handler(ScimError, scim_error_handler)
 app.include_router(scim_router)
+# OpenID Shared Signals: the identity provider's session-revoked events end a person's sign-ins.
+from origin.routers.shared_signals_router import shared_signals_router  # noqa: E402
+app.include_router(shared_signals_router)
+# Universal Logout: the identity provider's global token revocation ends a person's sign-ins.
+from origin.routers.universal_logout_router import universal_logout_router  # noqa: E402
+app.include_router(universal_logout_router)
 
 
 # ---------------------------------------------------------------------------
@@ -750,8 +777,11 @@ def _versioned_page(path: Path) -> str:
     """The page with each script and stylesheet reference carrying `?v=<its content hash>`.
     2026-11-09: after the release a browser kept the previous release's `/web/app.js` (served with
     no `Cache-Control`, so cached heuristically) against the new pages, and its sign-in looped. A
-    reference that names the content is never answered from a copy of other content."""
-    text = path.read_text(encoding="utf-8")
+    reference that names the content is never answered from a copy of other content. A form's
+    `__MINLEN__` is the password minimum the server enforces (services.password_policy), so a page's
+    hint and check never hold a second copy of it."""
+    from origin.services import password_policy
+    text = path.read_text(encoding="utf-8").replace("__MINLEN__", str(password_policy.min_length()))
     return _ASSET_REF.sub(lambda m: f"{m.group(1)}{m.group(2)}?v={_asset_version(m.group(2))}"
                                     f"{m.group(3)}", text)
 

@@ -225,7 +225,8 @@ $("#genPw").onclick = () => {
   navigator.clipboard && navigator.clipboard.writeText(pw).then(()=>{$("#pwHint").textContent="Generated & copied to clipboard.";},()=>{});
 };
 $("#rpassword").addEventListener("input", (e) => {
-  const v = e.target.value; $("#pwHint").textContent = v ? (v.length>=12 ? "✓ at least 12 characters" : "○ at least 12 characters") : "";
+  const v = e.target.value, min = Number(e.target.dataset.minlen);
+  $("#pwHint").textContent = v ? (v.length>=min ? "✓" : "○") + " at least " + min + " characters" : "";
 });
 
 // LOGIN submit
@@ -261,7 +262,8 @@ $("#registerForm").addEventListener("submit", async (e) => {
   const name = $("#rname").value.trim();
   if (!name) { show("Enter your name.","err"); return; }
   if (!email || email.indexOf("@") < 1) { show("Enter a valid email.","err"); return; }
-  if ($("#rpassword").value.length < 12) { show("Password must be at least 12 characters.","err"); return; }
+  const min = Number($("#rpassword").dataset.minlen);
+  if ($("#rpassword").value.length < min) { show("Password must be at least " + min + " characters.","err"); return; }
   const b=$("#registerBtn"); b.disabled=true; show("Creating account…");
   const nonce = newNonce();
   const r = await post("/auth/password/register", {

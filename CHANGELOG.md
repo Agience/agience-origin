@@ -5,6 +5,25 @@ All notable changes to `agience-origin` are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-09
+
+### Added
+- A request that takes at least `ORIGIN_SLOW_REQUEST_S` seconds (2 by default) is logged to `agience.origin.slow` with its route template (`unmatched` when none), how long it took, how long it held pooled database connections and over how many checkouts, and how many of the pool's connections were out as it ended. No id, principal or query text is logged.
+- Universal Logout: `POST /auth/global-token-revocation` takes an identity provider's global token revocation call for a person (`sub_id` in the `iss_sub` or `email` format), authenticated by a server credential with the `universal_logout` scope. It ends the person's refresh tokens, Origin sessions, agent approvals and job grants, and moves their not-before bound to now, so every peer refuses their earlier tokens at its next poll. A provider reaches only the people it signs in; anyone else is 404.
+- Where the identity provider takes approvals (OpenID CIBA, through prism's provider contract) and a person holds an identity there, their step-up is an approval on their own device: `POST /auth/me/step-up-options` asks the provider, naming the action, and the request then carries `X-Step-Up: approval:<ticket>`. It is taken only once they approve, with the approved token's `acr` and `auth_time` kept on the ticket (`person_step_ups.proof_acr`, `proof_auth_time`, migration 0042); a denial or a time-out leaves it refused, and a person is asked at most 5 times in 10 minutes. Every job grant such a person makes or stops waits for one.
+
+### Changed
+- The beta notice on both sign-in pages sits below the forms, after the greeting and the sign-in form.
+- One identity provider is configured by one generic block (`auth.idp.provider`, `org`, `authorization_server`, `issuer`, `client_id`, `client_secret`, `redirect_uri`, `label`; env `IDP_*`), read through prism's adapter for its kind, which gives the issuer. The provider registers under its kind's name.
+
+### Added
+- Origin receives the identity provider's Shared Signals at `POST /ssf/events` (RFC 8935 push): a CAEP session-revoked event, checked against the provider's keys, ends every sign-in of the person whose identity at that provider it names, so a token or delegation issued before it is refused here and at every peer's next not-before poll. A provider offers it through `auth.idp.capabilities` (`shared_signals`).
+
+### Fixed
+- Both password sign-in routes prove the password through one `_prove_password`. An unverified account signing in from the authorize page gets the same 403 as `/auth/password/login` (`error: email_unverified`) and a verification link bound to the browser's nonce, which signs that browser in; the page sends the nonce and keeps it where the link's page reads it.
+- The operator's rewrite of existing links restates each to what a link its adder wrote now would conduct: the adder's actions less Share and Admin, and nothing without Share. A restated link no longer conducts every action.
+- A token issued in the future is refused wherever Origin bounds a token's lifetime: a custody call, a share credential, an agent's signed request and a hop's client assertion. Each asks one check: `iat` at most 30 seconds ahead of the clock, `exp` not passed, and the lifetime within its bound.
+
 ## [0.3.4] - 2026-12-06
 
 ### Changed

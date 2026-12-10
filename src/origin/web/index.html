@@ -6,17 +6,10 @@
 <div class="card">
   <img class="logo" src="/web/logo_v.png" alt="Agience">
 
-  <!-- Above the panels, not inside one: it applies to signing in, creating an account and the
-       emailed code alike, and repeating it three times would read as an error rather than as
-       context. -->
-  <div class="beta"><strong>This is beta.</strong> Expect bugs and things not to work. We welcome
-    any feedback to <a href="mailto:connect@agience.ai">connect@agience.ai</a> &mdash; and you are
-    encouraged to contribute as a dev at
-    <a href="https://github.com/Agience" target="_blank" rel="noopener noreferrer">github.com/Agience</a>.</div>
-
   <!-- LOGIN -->
   <div id="login">
     <h1>Welcome, let's get you signed in</h1>
+    <p class="msg ok hidden" id="reason" role="status"></p>
 
     <!-- Federated sign-in. Empty until `/auth/providers` answers, and it stays empty on a node
          with none configured — the same rule the OTP block below follows, that a method is
@@ -86,12 +79,19 @@
       <input id="remail" type="email" autocomplete="email" required placeholder="you@example.com">
       <div class="between"><label for="rpassword" style="margin-bottom:0">New password</label>
         <button class="link" type="button" id="genPw" style="margin-top:14px">Generate strong password</button></div>
-      <input id="rpassword" type="password" autocomplete="new-password" required placeholder="At least 12 characters">
+      <input id="rpassword" type="password" autocomplete="new-password" required placeholder="At least __MINLEN__ characters" data-minlen="__MINLEN__">
       <div class="hint" id="pwHint"></div>
       <button class="primary" type="submit" id="registerBtn">Create account</button>
     </form>
     <div class="row"><button class="link" type="button" id="toLogin">Already have an account? Go to sign-in</button></div>
   </div>
+
+  <!-- Below the panels, not inside one: it applies to signing in, creating an account and the
+       emailed code alike, and a person reads the greeting and the form first. -->
+  <div class="beta"><strong>This is beta.</strong> Expect bugs and things not to work. We welcome
+    any feedback to <a href="mailto:connect@agience.ai">connect@agience.ai</a> &mdash; and you are
+    encouraged to contribute as a dev at
+    <a href="https://github.com/Agience" target="_blank" rel="noopener noreferrer">github.com/Agience</a>.</div>
 
   <div class="msg" id="msg"></div>
   <div class="foot"><a href="https://agience.ai/terms">Terms</a> · <a href="https://agience.ai/privacy">Privacy</a></div>
@@ -99,5 +99,6 @@
 
 <script src="/web/bg.js"></script>
 <script src="/web/app.js"></script>
+<script src="/web/signin-reason.js"></script>
 <script src="/web/index-page.js"></script>
 </body></html>

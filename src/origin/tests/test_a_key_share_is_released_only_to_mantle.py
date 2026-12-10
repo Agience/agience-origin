@@ -281,6 +281,16 @@ def test_a_token_bound_to_another_call_is_refused(custody_client, spoil):
     assert _get(custody_client, "p-10", _token("GET", "p-10", **spoil)).status_code == 401
 
 
+def test_a_token_issued_in_the_future_is_refused(custody_client):
+    """A token signed now for a later minute (`iat` an hour ahead, sixty seconds long) verifies
+    and is short, but is not issued now: refused, so no token can be minted ahead of its use."""
+    _put(custody_client, "p-12")
+    later = int(time.time()) + 3600
+    tok = _token("GET", "p-12", iat=later, exp=later + 60)
+    assert _get(custody_client, "p-12", tok).status_code == 401
+    assert _get(custody_client, "p-12").status_code == 200
+
+
 def test_a_get_token_does_not_store(custody_client):
     assert _put(custody_client, "p-11", _token("GET", "p-11")).status_code == 401
 

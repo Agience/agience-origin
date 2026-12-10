@@ -160,6 +160,10 @@ class TestPasswordLogin:
             "origin.routers.auth_router.create_jwt_token",
             return_value="mock.jwt.token",
         ), patch(
+            # `refresh_tokens.issue` signs with auth_service's own `create_jwt_token`, which the
+            # patch above does not reach; unpatched, it needs signing keys this file never loads.
+            "origin.routers.auth_router._refresh_tokens.issue", return_value="refresh.jwt",
+        ), patch(
             "origin.routers.auth_router._compute_roles",
             return_value=[],
         ):

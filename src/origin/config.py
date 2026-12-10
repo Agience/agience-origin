@@ -120,9 +120,28 @@ CUSTOM_OIDC_CLIENT_SECRET: Optional[str] = None
 CUSTOM_OIDC_REDIRECT_URI: Optional[str] = None
 CUSTOM_OIDC_SCOPES: str = "openid email profile"
 
+# One identity provider by its kind, read through `prism.trust.identity.provider_for`: the kind
+# names a prism adapter, which turns its org and authorization server (or an explicit issuer) into
+# the issuer and its discovery document. The provider registers under its kind's name.
+IDP_PROVIDER: Optional[str] = None
+IDP_LABEL: Optional[str] = None
+IDP_ORG: Optional[str] = None
+IDP_AUTHORIZATION_SERVER: Optional[str] = None
+IDP_ISSUER: Optional[str] = None
+IDP_CLIENT_ID: Optional[str] = None
+IDP_CLIENT_SECRET: Optional[str] = None
+IDP_REDIRECT_URI: Optional[str] = None
+# What the provider offers beyond sign-in, by the open standard each stands for, comma-separated
+# (`shared_signals`, `token_exchange`; prism's `Capability`), added to its kind's own.
+IDP_CAPABILITIES: Optional[str] = None
+# The service client Origin keeps the provider's agent directory with, and the PEM private key it
+# signs its client assertion with (`services.agent_directory.from_config`).
+IDP_DIRECTORY_CLIENT_ID: Optional[str] = None
+IDP_DIRECTORY_KEY: Optional[str] = None
+
 # Who signs people in: `origin` (Origin's own sign-in), `oidc` (the custom OIDC provider) or a
-# registered provider's name (`entra`, `google`, `auth0`). Any value but `origin` turns
-# Origin's own sign-in off (`services.identity_mode`).
+# registered provider's name (the `auth.idp` kind, `entra`, `google`, `auth0`). Any value but
+# `origin` turns Origin's own sign-in off (`services.identity_mode`).
 IDENTITY_PROVIDER: str = "origin"
 
 # Password auth. `auth.password.enabled` and `auth.password.min_length` are platform settings and
@@ -518,6 +537,19 @@ _SETTING_MAP: dict[str, tuple[str]] = {
     "auth.oidc.client_secret": ("CUSTOM_OIDC_CLIENT_SECRET",),
     "auth.oidc.redirect_uri": ("CUSTOM_OIDC_REDIRECT_URI",),
     "auth.oidc.scopes": ("CUSTOM_OIDC_SCOPES",),
+
+    # One identity provider, by its prism adapter kind
+    "auth.idp.provider": ("IDP_PROVIDER",),
+    "auth.idp.label": ("IDP_LABEL",),
+    "auth.idp.org": ("IDP_ORG",),
+    "auth.idp.authorization_server": ("IDP_AUTHORIZATION_SERVER",),
+    "auth.idp.issuer": ("IDP_ISSUER",),
+    "auth.idp.client_id": ("IDP_CLIENT_ID",),
+    "auth.idp.client_secret": ("IDP_CLIENT_SECRET",),
+    "auth.idp.redirect_uri": ("IDP_REDIRECT_URI",),
+    "auth.idp.capabilities": ("IDP_CAPABILITIES",),
+    "auth.idp.directory_client_id": ("IDP_DIRECTORY_CLIENT_ID",),
+    "auth.idp.directory_key": ("IDP_DIRECTORY_KEY",),
 
     # Who signs people in
     "auth.identity_provider": ("IDENTITY_PROVIDER",),

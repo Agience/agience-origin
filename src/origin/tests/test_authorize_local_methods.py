@@ -516,3 +516,20 @@ def test_an_absent_claim_is_false(db_client):
     from origin.routers.auth_router import _extract_email_verified
 
     assert _extract_email_verified({"sub": "s", "email": "a@b.c"}) is False
+
+
+def _after_the_forms(page: str, last_form_marker: str) -> None:
+    beta = page.index('class="beta"')
+    assert page.index("<h1>") < page.index(last_form_marker) < beta, (
+        "the beta notice sits above the greeting or the form; a person reads those first")
+
+
+def test_the_beta_notice_comes_after_the_greeting_and_the_forms(db_client, local_only):
+    """Both sign-in pages: the chooser a service provider sends people to, and Origin's own."""
+    from pathlib import Path
+
+    import origin
+
+    _after_the_forms(_authorize(db_client).text, 'id="pwForm"')
+    own = (Path(origin.__file__).parent / "web" / "index.html").read_text("utf-8")
+    _after_the_forms(own, 'id="register"')

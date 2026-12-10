@@ -33,4 +33,8 @@ class PersonStepUp(Base):
     confirmed_time = Column(DateTime(timezone=True), nullable=True)
     created_time = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
     proven_time = Column(DateTime(timezone=True), nullable=True)
+    #: An approval at the person's identity provider (`services.provider_approval`): the approved
+    #: token's `acr` and `auth_time`, kept as the step-up's proof.
+    proof_acr = Column(String(256), nullable=True)
+    proof_auth_time = Column(DateTime(timezone=True), nullable=True)
     spent_time = Column(DateTime(timezone=True), nullable=True)

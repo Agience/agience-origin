@@ -40,6 +40,20 @@ from origin.routers.auth_router import auth_router
 from origin.services import guess_budget, otp_service
 
 
+# The ledger itself: a failure charged to an identifier, and whether its window is spent, as the
+# sign-in path's `spend_password_attempt` reads and charges it in one step.
+def _record_failure(identifier: str, *, now: datetime | None = None) -> None:
+    guess_budget._charge(guess_budget._failures, guess_budget._key(identifier),
+                         guess_budget._PASSWORD_WINDOW, guess_budget.password_window_cap(),
+                         now or datetime.now(timezone.utc))
+
+
+def _exhausted(identifier: str, *, now: datetime | None = None) -> bool:
+    return guess_budget._spent(guess_budget._failures, guess_budget._key(identifier),
+                               guess_budget._PASSWORD_WINDOW, guess_budget.password_window_cap(),
+                               now or datetime.now(timezone.utc))
+
+
 def _person(**overrides):
     base = dict(
         id=uuid.uuid4(),
@@ -175,22 +189,22 @@ def test_a_budget_is_never_zero(monkeypatch):
 def test_failures_accumulate_to_the_cap_and_then_stop_the_identifier():
     cap = guess_budget.password_window_cap()
     for _ in range(cap - 1):
-        guess_budget.record_password_failure("alice")
-    assert guess_budget.password_attempts_exhausted("alice") is False, (
+        _record_failure("alice")
+    assert _exhausted("alice") is False, (
         "one draw short of the cap must still be allowed — a positive control on the counter"
     )
 
-    guess_budget.record_password_failure("alice")
-    assert guess_budget.password_attempts_exhausted("alice") is True
+    _record_failure("alice")
+    assert _exhausted("alice") is True
 
 
 def test_the_window_expires_so_a_burst_is_not_a_permanent_lockout():
     cap = guess_budget.password_window_cap()
     stale = datetime.now(timezone.utc) - guess_budget._PASSWORD_WINDOW - timedelta(seconds=1)
     for _ in range(cap * 2):
-        guess_budget.record_password_failure("alice", now=stale)
+        _record_failure("alice", now=stale)
 
-    assert guess_budget.password_attempts_exhausted("alice") is False, (
+    assert _exhausted("alice") is False, (
         "failures older than the window must fall out, or one bad afternoon locks a user out "
         "forever"
     )
@@ -199,11 +213,11 @@ def test_the_window_expires_so_a_burst_is_not_a_permanent_lockout():
 def test_success_clears_the_budget():
     cap = guess_budget.password_window_cap()
     for _ in range(cap):
-        guess_budget.record_password_failure("alice")
-    assert guess_budget.password_attempts_exhausted("alice") is True
+        _record_failure("alice")
+    assert _exhausted("alice") is True
 
     guess_budget.clear_password_failures("alice")
-    assert guess_budget.password_attempts_exhausted("alice") is False, (
+    assert _exhausted("alice") is False, (
         "a user who mistypes to the cap and then succeeds must not stay throttled — that is a "
         "lockout wearing a rate limit's name"
     )
@@ -212,17 +226,17 @@ def test_success_clears_the_budget():
 def test_the_budget_is_scoped_per_identifier():
     """One account under attack must not lock out everyone else."""
     for _ in range(guess_budget.password_window_cap()):
-        guess_budget.record_password_failure("victim")
+        _record_failure("victim")
 
-    assert guess_budget.password_attempts_exhausted("victim") is True
-    assert guess_budget.password_attempts_exhausted("bystander") is False
+    assert _exhausted("victim") is True
+    assert _exhausted("bystander") is False
 
 
 def test_the_budget_is_case_insensitive():
     """Otherwise the cap is multiplied by however many ways the name can be capitalized."""
     for _ in range(guess_budget.password_window_cap()):
-        guess_budget.record_password_failure("Alice")
-    assert guess_budget.password_attempts_exhausted("aLiCe") is True
+        _record_failure("Alice")
+    assert _exhausted("aLiCe") is True
 
 
 def test_every_spelling_of_one_address_spends_one_budget(anon_client):
@@ -246,8 +260,8 @@ def test_every_spelling_of_one_address_spends_one_budget(anon_client):
 
 def test_an_address_with_a_unicode_domain_shares_its_ascii_budget():
     for _ in range(guess_budget.password_window_cap()):
-        guess_budget.record_password_failure("a@bücher.example")
-    assert guess_budget.password_attempts_exhausted("a@xn--bcher-kva.example") is True
+        _record_failure("a@bücher.example")
+    assert _exhausted("a@xn--bcher-kva.example") is True
 
 
 def test_tracked_identifiers_are_bounded(monkeypatch):
@@ -258,7 +272,7 @@ def test_tracked_identifiers_are_bounded(monkeypatch):
     """
     monkeypatch.setattr(guess_budget, "_MAX_TRACKED_IDENTIFIERS", 50)
     for i in range(500):
-        guess_budget.record_password_failure(f"user-{i}")
+        _record_failure(f"user-{i}")
     assert len(guess_budget._failures) <= 50
 
 
@@ -282,16 +296,16 @@ def test_a_fence_of_cheap_keys_cannot_evict_the_victim_on_demand(monkeypatch):
     fence_time = now - guess_budget._PASSWORD_WINDOW - timedelta(minutes=1)
     for i in range(n - 1):
         for _ in range(cap):
-            guess_budget.record_password_failure(f"fence-{i}", now=fence_time)
+            _record_failure(f"fence-{i}", now=fence_time)
 
     admitted = 0
     t = now
     for c in range(cycles):
         for _ in range(cap - 1):
-            if not guess_budget.password_attempts_exhausted("victim", now=t):
+            if not _exhausted("victim", now=t):
                 admitted += 1
-                guess_budget.record_password_failure("victim", now=t)
-        guess_budget.record_password_failure(f"new-{c}", now=t)
+                _record_failure("victim", now=t)
+        _record_failure(f"new-{c}", now=t)
         t += timedelta(milliseconds=1)
 
     # One cap to start, plus one cap per expected eviction (cycles / n), with threefold headroom.
@@ -306,11 +320,11 @@ def test_dead_keys_are_dropped_before_any_live_one(monkeypatch):
     monkeypatch.setattr(guess_budget, "_MAX_TRACKED_IDENTIFIERS", 3)
     now = datetime.now(timezone.utc)
     stale = now - guess_budget._PASSWORD_WINDOW - timedelta(seconds=1)
-    guess_budget.record_password_failure("dead", now=stale)
-    guess_budget.record_password_failure("live-a", now=now)
-    guess_budget.record_password_failure("live-b", now=now)
+    _record_failure("dead", now=stale)
+    _record_failure("live-a", now=now)
+    _record_failure("live-b", now=now)
 
-    guess_budget.record_password_failure("incoming", now=now)
+    _record_failure("incoming", now=now)
 
     assert set(guess_budget._failures) == {"live-a", "live-b", "incoming"}
 
@@ -328,9 +342,9 @@ def test_a_keys_count_does_not_change_its_odds_of_eviction(monkeypatch):
     for _ in range(trials):
         guess_budget.reset()
         for _ in range(guess_budget.password_window_cap()):
-            guess_budget.record_password_failure("heavy", now=now)
-        guess_budget.record_password_failure("light", now=now)
-        guess_budget.record_password_failure("incoming", now=now)
+            _record_failure("heavy", now=now)
+        _record_failure("light", now=now)
+        _record_failure("incoming", now=now)
         heavy_evicted += "heavy" not in guess_budget._failures
     assert 0.4 * trials < heavy_evicted < 0.6 * trials, heavy_evicted
 
@@ -340,21 +354,21 @@ def test_a_spray_does_not_lock_out_a_fresh_account(monkeypatch):
     however many junk identifiers fill the store."""
     monkeypatch.setattr(guess_budget, "_MAX_TRACKED_IDENTIFIERS", 50)
     for i in range(500):
-        guess_budget.record_password_failure(f"junk-{i}")
+        _record_failure(f"junk-{i}")
     assert len(guess_budget._failures) == 50
 
-    assert guess_budget.password_attempts_exhausted("fresh-account") is False
-    guess_budget.record_password_failure("fresh-account")
-    assert guess_budget.password_attempts_exhausted("fresh-account") is False
+    assert _exhausted("fresh-account") is False
+    _record_failure("fresh-account")
+    assert _exhausted("fresh-account") is False
 
 
 def test_a_cleared_identifier_leaves_the_store_consistent(monkeypatch):
     monkeypatch.setattr(guess_budget, "_MAX_TRACKED_IDENTIFIERS", 2)
-    guess_budget.record_password_failure("a")
-    guess_budget.record_password_failure("b")
+    _record_failure("a")
+    _record_failure("b")
     guess_budget.clear_password_failures("a")
-    guess_budget.record_password_failure("c")
-    guess_budget.record_password_failure("d")
+    _record_failure("c")
+    _record_failure("d")
     assert len(guess_budget._failures) <= 2
 
 
@@ -362,9 +376,9 @@ def test_expired_windows_make_room(monkeypatch):
     monkeypatch.setattr(guess_budget, "_MAX_TRACKED_IDENTIFIERS", 50)
     stale = datetime.now(timezone.utc) - guess_budget._PASSWORD_WINDOW - timedelta(seconds=1)
     for i in range(50):
-        guess_budget.record_password_failure(f"old-{i}", now=stale)
-    assert guess_budget.password_attempts_exhausted("fresh") is False
-    guess_budget.record_password_failure("fresh")
+        _record_failure(f"old-{i}", now=stale)
+    assert _exhausted("fresh") is False
+    _record_failure("fresh")
     assert "fresh" in guess_budget._failures
 
 
@@ -398,7 +412,7 @@ def test_the_throttle_refuses_before_the_key_derivation_runs(anon_client):
     not the amplification.
     """
     for _ in range(guess_budget.password_window_cap()):
-        guess_budget.record_password_failure("alice")
+        _record_failure("alice")
 
     with patch(
         "origin.routers.auth_router.platform_settings.get_bool", return_value=True
@@ -474,7 +488,7 @@ def test_the_authorize_password_endpoint_shares_the_same_budget(anon_client):
     twice, and a limiter that can be halved by changing URL is not a limiter.
     """
     for _ in range(guess_budget.password_window_cap()):
-        guess_budget.record_password_failure("alice")
+        _record_failure("alice")
 
     with patch(
         "origin.routers.auth_router._pop_local_auth_request", return_value={}
@@ -517,4 +531,4 @@ def test_a_successful_login_clears_what_the_failures_charged(anon_client):
             assert _login(anon_client).status_code == 401
         assert _login(anon_client, password="right").status_code == 200
 
-    assert guess_budget.password_attempts_exhausted("alice") is False
+    assert _exhausted("alice") is False

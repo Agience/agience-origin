@@ -254,44 +254,31 @@ def _charge(store: _Ledger, key: str, window: timedelta, cap: int, now: datetime
         store.move_to_end(key)
 
 
-def password_attempts_exhausted(identifier: str, *, now: datetime | None = None) -> bool:
-    """True when this identifier has spent its whole budget for the current window.
-
-    Asked *before* the PBKDF2 comparison, not after. Two reasons, and the second is the one that
-    matters: an unthrottled password endpoint is a CPU amplifier — one unauthenticated request buys
-    hundreds of milliseconds of key derivation — and refusing before the derivation is what makes
-    the limit cost the attacker more than it costs Origin.
-
-    Returning early does make a throttled response faster than an unthrottled one. That timing
-    difference says nothing about whether the account exists, because the key is the submitted
-    string: an unknown identifier throttles on exactly the same schedule as a known one.
-    """
-    now = now or datetime.now(timezone.utc)
-    return _spent(_failures, _key(identifier), _PASSWORD_WINDOW, password_window_cap(), now)
-
-
-def record_password_failure(identifier: str, *, now: datetime | None = None) -> None:
-    """Charge one draw against this identifier's window."""
-    now = now or datetime.now(timezone.utc)
-    _charge(_failures, _key(identifier), _PASSWORD_WINDOW, password_window_cap(), now)
-
-
 def spend_password_attempt(identifier: str, *, now: datetime | None = None) -> bool:
     """Charge one attempt against this identifier's window, unless the window is already spent.
 
     True when the attempt is admitted (and charged); False when it must be refused. The check and
     the charge are one step under one lock, and the charge comes before the key derivation, not
     after: an attempt charged only once its derivation finished would let every guess sent at the
-    same moment pass the check while all of them were still in flight. The charge is taken back by
+    same moment pass the check while all of them were still in flight, and an unthrottled
+    derivation is a CPU amplifier for whoever sends it. The charge is taken back by
     `clear_password_failures` when the password proves correct.
+
+    The key is the submitted string, so an unknown identifier is throttled on exactly the schedule a
+    known one is, and a refusal says nothing about whether the account exists.
     """
+    return _spend(_failures, _key(identifier), now)
+
+
+def _spend(store: _Ledger, key: str, now: datetime | None) -> bool:
+    """Charge one password attempt to `key` in `store` unless its window is spent: the check and
+    the charge as one step under one lock. True when admitted."""
     now = now or datetime.now(timezone.utc)
-    key = _key(identifier)
     cap = password_window_cap()
     with _lock:
-        if _spent(_failures, key, _PASSWORD_WINDOW, cap, now):
+        if _spent(store, key, _PASSWORD_WINDOW, cap, now):
             return False
-        _charge(_failures, key, _PASSWORD_WINDOW, cap, now)
+        _charge(store, key, _PASSWORD_WINDOW, cap, now)
         return True
 
 
@@ -305,13 +292,7 @@ def spend_confirmation_attempt(person_id: str, *, now: datetime | None = None) -
     """`spend_password_attempt` for the password check that confirms an account's address: the
     same window and cap, keyed by the account, in `_confirmations`. Only a holder of a valid
     confirmation link for the account reaches it."""
-    now = now or datetime.now(timezone.utc)
-    cap = password_window_cap()
-    with _lock:
-        if _spent(_confirmations, person_id, _PASSWORD_WINDOW, cap, now):
-            return False
-        _charge(_confirmations, person_id, _PASSWORD_WINDOW, cap, now)
-        return True
+    return _spend(_confirmations, person_id, now)
 
 
 def clear_confirmation_failures(person_id: str) -> None:

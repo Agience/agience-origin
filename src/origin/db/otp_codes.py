@@ -24,25 +24,6 @@ def create(db: Session, fields: Mapping[str, Any]) -> OtpCode:
     return code
 
 
-def list_valid_for_email(
-    db: Session, email: str, max_attempts: int, now: datetime | None = None
-) -> list[OtpCode]:
-    """Unexpired, unused, attempts < max — sorted newest first."""
-    cutoff = now or datetime.now(timezone.utc)
-    return list(
-        db.execute(
-            select(OtpCode)
-            .where(
-                OtpCode.email == email,
-                OtpCode.expires_at > cutoff,
-                OtpCode.used.is_(False),
-                OtpCode.attempts < max_attempts,
-            )
-            .order_by(OtpCode.created_time.desc())
-        ).scalars()
-    )
-
-
 def get_latest_valid_for_email(
     db: Session, email: str, max_attempts: int, now: datetime | None = None
 ) -> OtpCode | None:

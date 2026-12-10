@@ -32,7 +32,8 @@ def test_the_page_clears_the_token_and_returns_only_to_a_listed_address():
     page = (WEB / "logout.html").read_text(encoding="utf-8") +         (WEB / "logout-page.js").read_text(encoding="utf-8")
     assert "clearToken();" in page
     assert 'get("/auth/providers")' in page and "isListedReturn(back, listed)" in page
-    assert 'let to = "/";' in page, "an unlisted return goes to Origin's own sign-in"
+    assert 'let to = "/?reason=signed_out";' in page, \
+        "an unlisted return goes to Origin's own sign-in, which says the person signed out"
 
 
 def test_the_account_page_signs_out_through_logout():

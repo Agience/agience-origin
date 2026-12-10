@@ -1,8 +1,8 @@
 """Who signs people in on this node: Origin itself, or one upstream identity provider.
 
 The node setting `auth.identity_provider` (env `IDENTITY_PROVIDER`) is `origin` (the default), `oidc`
-(the custom OIDC provider, `auth.oidc.*`) or the name of a registered provider (`entra`,
-`google`, `auth0`). With any value but `origin`, Origin's own sign-in is off: no password, one-time
+(the custom OIDC provider, `auth.oidc.*`) or the name of a registered provider (the kind of the
+`auth.idp.*` provider, `entra`, `google`, `auth0`). With any value but `origin`, Origin's own sign-in is off: no password, one-time
 code or passkey sign-in or registration, and the sign-in pages offer that one provider only. Origin's
 authority (the ledger, key custody, use verdicts) stays on for the people that provider signs in.
 

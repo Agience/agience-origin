@@ -230,6 +230,21 @@ def test_two_concurrent_otp_requests_both_succeed_without_freezing_the_loop(file
 # ---------------------------------------------------------------------------
 # 4. One ledger per address, whatever its spelling
 # ---------------------------------------------------------------------------
+def _live_codes(s, email, max_attempts):
+    """The codes for `email` still usable: unexpired, unused, under `max_attempts`."""
+    from datetime import datetime, timezone
+
+    from sqlalchemy import select
+
+    from origin.models.otp_code import OtpCode
+
+    return list(s.execute(
+        select(OtpCode).where(OtpCode.email == email,
+                              OtpCode.expires_at > datetime.now(timezone.utc),
+                              OtpCode.used.is_(False), OtpCode.attempts < max_attempts)
+    ).scalars())
+
+
 def test_address_variants_share_one_otp_ledger_and_one_cap():
     from fastapi.testclient import TestClient
     from sqlalchemy import create_engine, text
@@ -237,7 +252,6 @@ def test_address_variants_share_one_otp_ledger_and_one_cap():
     from sqlalchemy.pool import StaticPool
 
     import origin.models  # noqa: F401
-    from origin.db import otp_codes as db_otp
     from origin.db import persons as db_persons
     from origin.db.base import Base
     from origin.services import otp_service
@@ -279,8 +293,7 @@ def test_address_variants_share_one_otp_ledger_and_one_cap():
 
         with Session(engine) as s:
             keyed_by = {row[0] for row in s.execute(text("select email from otp_codes"))}
-            live = db_otp.list_valid_for_email(s, "alice@example.com",
-                                               otp_service._MAX_ATTEMPTS_PER_CODE)
+            live = _live_codes(s, "alice@example.com", otp_service._MAX_ATTEMPTS_PER_CODE)
         email, code = sent[-1]
         verified = c.post("/auth/otp/verify", json={"email": " ALICE@example.com", "code": code})
 
