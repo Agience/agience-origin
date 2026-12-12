@@ -175,3 +175,42 @@ def test_a_token_already_kept_for_another_invite_is_refused(custody_client, worl
     c = custody_client
     assert _mail(c, world).status_code == 200
     assert _mail(c, world, invite_id="ci-2").status_code == 403
+
+
+def test_the_invite_page_names_what_a_core_invite_grants_as_its_maker_sent_it(
+        custody_client, world, mailed):
+    """BUG-134: the page names the role an invite grants. A core invite's actions come with its
+    mail and are kept with it; the page gets them, and the item's name, from invite-context."""
+    c = custody_client
+    _session(c, world["alice"][0])
+    r = c.post("/auth/me/authority/invites/ci-2/mail",
+               json={"email": DAN, "token": TOKEN, "resource_id": ITEM, "resource_name": "Core plans",
+                     "actions": ["read"]}, headers=_hdr())
+    assert r.status_code == 200, r.text
+    dan, _ = af.person("Dan", email=DAN)
+    _session(c, dan)
+    ctx = c.post("/auth/me/authority/invite-context", json={"token": TOKEN}, headers=_hdr()).json()
+    assert ctx["actions"] == ["read"] and ctx["resource_name"] == "Core plans"
+
+
+def test_a_core_invite_mailed_without_actions_names_none_and_unknown_ones_are_refused(
+        custody_client, world, mailed):
+    c = custody_client
+    r = _mail(c, world)
+    assert r.status_code == 200, r.text
+    dan, _ = af.person("Dan", email=DAN)
+    _session(c, dan)
+    assert c.post("/auth/me/authority/invite-context", json={"token": TOKEN},
+                  headers=_hdr()).json()["actions"] == []
+    _session(c, world["alice"][0])
+    r = c.post("/auth/me/authority/invites/ci-3/mail",
+               json={"email": DAN, "token": "another-token", "resource_id": ITEM,
+                     "actions": ["read", "own"]}, headers=_hdr())
+    assert r.status_code == 403 and "actions names only" in r.text
+
+
+def test_kept_actions_keeps_known_names_in_one_order():
+    assert core_invites.kept_actions(["update", "read", "read"]) == "read,update"
+    assert core_invites.kept_actions([]) is None and core_invites.kept_actions(None) is None
+    with pytest.raises(ValueError):
+        core_invites.kept_actions("read")

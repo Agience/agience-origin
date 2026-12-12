@@ -5,6 +5,11 @@ All notable changes to `agience-origin` are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.6] - 2026-12-12
+
+### Fixed
+- An invite on an item only Mantle's core holds keeps the actions its maker sent with the mail (`core_invites.actions`, migration 0044, one nullable column, known action names only), and `invite-context` answers them, so the invitation page names the role it grants. Reach stays the core's. An invite kept before this names no role.
+
 ## [0.3.5] - 2026-12-09
 
 ### Added

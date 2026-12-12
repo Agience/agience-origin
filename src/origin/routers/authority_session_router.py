@@ -559,7 +559,8 @@ async def _mail_core_invite(invite_id: str, person: str, owner, email: str, body
     name = " ".join(str(body.get("resource_name") or "").split())[:120] or "a shared item"
     try:
         row = core_invites.record(db, invite_id=invite_id, inviter=person, email=email, token=token,
-                                  resource_id=resource_id, resource_name=name)
+                                  resource_id=resource_id, resource_name=name,
+                                  actions=body.get("actions"))
     except ValueError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
     if not core_invites.pending(row):
@@ -574,10 +575,11 @@ async def _mail_core_invite(invite_id: str, person: str, owner, email: str, body
 
 def _core_invite_view(db: Session, person: str, row) -> dict:
     """What a core invite is, for the person opening it: as `invite-context` answers a ledger
-    invite. Origin holds no actions for it (the core does), so none are given."""
+    invite. Its actions are what its maker sent with the mail (the core holds its reach)."""
     from origin.services import core_invites
     return {"invite_id": row.invite_id, "resource_id": row.resource_id,
-            "resource_name": row.resource_name, "actions": [], "expires_at": None,
+            "resource_name": row.resource_name, "actions": core_invites.actions_of(row),
+            "expires_at": None,
             "state": core_invites.state_for(row, person),
             "for_you": core_invites.names(db, person, row),
             "address_verified": _verified(db, person)}

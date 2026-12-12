@@ -37,6 +37,8 @@ CLAIM_PATH = "/grants/claim/origin"
 #: What Mantle's refusals mean: unknown invite, a mismatch, spent or past its claim limit.
 CLAIM_REFUSALS = (403, 404, 410)
 CLAIM_TIMEOUT_SECONDS = 15.0
+#: The actions a core invite can name, as Mantle's grants carry them.
+ACTIONS = ("create", "read", "update", "delete", "evict", "invoke", "add", "share", "admin")
 
 
 class ClaimRefused(Exception):
@@ -63,11 +65,27 @@ def by_id(db: Session, invite_id: str):
     return db.get(CoreInvite, invite_id)
 
 
+def kept_actions(actions) -> Optional[str]:
+    """actions as a core invite keeps them: the known names (ACTIONS) given, in ACTIONS order,
+    comma-joined; None when none is given. Raises ValueError for anything else."""
+    if actions is None:
+        return None
+    if not isinstance(actions, list) or any(a not in ACTIONS for a in actions):
+        raise ValueError("actions names only %s" % ", ".join(ACTIONS))
+    return ",".join(a for a in ACTIONS if a in actions) or None
+
+
+def actions_of(row) -> list:
+    """The actions a core invite names, as its maker sent them; empty when none were."""
+    return [a for a in (getattr(row, "actions", None) or "").split(",") if a]
+
+
 def record(db: Session, *, invite_id: str, inviter: str, email: str, token: str,
-           resource_id: str, resource_name: str):
+           resource_id: str, resource_name: str, actions=None):
     """The core invite invite_id, kept as its maker asks Origin to mail it: written once, and
-    mailed again only by the same maker with the same token to the same address. Raises
-    ValueError naming what does not match an invite already kept under this id."""
+    mailed again only by the same maker with the same token to the same address. actions, what
+    the maker says it grants, is kept for the invite page (kept_actions). Raises ValueError
+    naming what does not match an invite already kept under this id."""
     from origin.models.authority_ledger import CoreInvite
     from origin.services.authority_ledger import target_digest
 
@@ -84,7 +102,8 @@ def record(db: Session, *, invite_id: str, inviter: str, email: str, token: str,
     if by_token(db, token) is not None:
         raise ValueError("the token is not this invite's")
     row = CoreInvite(invite_id=invite_id, resource_id=resource_id, target_digest=digest,
-                     token_hash=token_hash(token), resource_name=resource_name, inviter=inviter)
+                     token_hash=token_hash(token), resource_name=resource_name, inviter=inviter,
+                     actions=kept_actions(actions))
     db.add(row)
     db.commit()
     return row

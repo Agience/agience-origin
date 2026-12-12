@@ -228,6 +228,9 @@ class CoreInvite(Base):
     target_digest = Column(String(64), nullable=False, index=True)
     token_hash = Column(String(64), nullable=False, unique=True)
     resource_name = Column(String(120), nullable=False)
+    #: What the invite grants, as its maker sent it with the mail: action names, comma-joined
+    #: (`core_invites.ACTIONS`). Shown on the invite page; reach stays the core's.
+    actions = Column(String(120), nullable=True)
     inviter = Column(String(64), nullable=False)
     created_at = Column(DateTime(timezone=True), nullable=False,
                         default=lambda: datetime.now(timezone.utc))
