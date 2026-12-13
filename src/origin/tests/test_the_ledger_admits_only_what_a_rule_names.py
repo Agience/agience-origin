@@ -64,7 +64,7 @@ def test_a_member_s_creator_records_what_they_already_reach(custody_client, worl
 
 
 def test_whoever_creates_a_member_may_change_it_and_reads_nothing_more(custody_client, world):
-    """BUG-118: a Contributor's creation grant carries update on what they made, beyond their
+    """A Contributor's creation grant carries update on what they made, beyond their
     reach; it carries no read, and gives nothing on any other member."""
     c = custody_client
     alice_id, alice = world["alice"]

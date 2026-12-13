@@ -247,10 +247,10 @@ def forwarded_trust_problem() -> "str | None":
 #: The persona servers that receive a caller only as a narrowed delegation (review 11, H3): each its
 #: own audience and scope `persona:<name>`.
 #: Every persona Chorus hosts, and Crystal: each a narrow audience the app may call directly
-#: (John, 2026-11-10, FR-006: aria, astra, ophan and seraph too).
+#: (aria, astra, ophan and seraph too).
 PERSONA_AUDIENCES = ("aria", "astra", "iris", "lumen", "ophan", "sage", "seraph", "crystal")
 #: Scopes no narrowed delegation ever carries: `platform:admin`, and Ember's share, which is gone
-#: (John, 2026-11-02: sharing happens only in the person's own session).
+#: (sharing happens only in the person's own session).
 NEVER_NARROWED = frozenset({"platform:admin", "ember:share"})
 #: Set when `NARROW_AUDIENCES` does not parse as `{audience: scopes}`: then no narrowed audience
 #: exists at all (`auth_service.narrow_audiences`).
@@ -329,8 +329,31 @@ def _narrow_hops_from_env() -> dict:
 NARROW_HOPS: dict = _narrow_hops_from_env()
 #: A narrow audience that is no server of its own, and the persona server that hosts it: that
 #: persona alone exchanges a delegation narrowed to it, for its own server delegation with the
-#: same scope (B-892: Crystal writes the person's desktop relay artifact, `relay:host`).
+#: same scope (Crystal writes the person's desktop relay artifact, `relay:host`).
 NARROW_HOSTS: dict = {"relay": "crystal"}
+
+
+def _id_jag_issuers_from_env() -> list:
+    """`ID_JAG_ISSUERS` as a JSON list of identity provider blocks (`prism.trust.identity`), each
+    with the admin's `allow` policy. Unset: none. Malformed: none, logged, so no assertion passes."""
+    import json as _json
+    raw = os.getenv("ID_JAG_ISSUERS", "").strip()
+    if not raw:
+        return []
+    try:
+        parsed = _json.loads(raw)
+    except ValueError:
+        parsed = None
+    if not isinstance(parsed, list) or not all(isinstance(b, dict) for b in parsed):
+        logging.getLogger(__name__).error("ID_JAG_ISSUERS is malformed (%r): no identity assertion "
+                                          "is exchanged", raw[:80])
+        return []
+    return parsed
+
+
+#: The identity providers whose identity assertions (ID-JAG) the token endpoint exchanges for
+#: Origin's delegation, and for which clients and people (`services.id_jag`).
+ID_JAG_ISSUERS: list = _id_jag_issuers_from_env()
 
 
 def _narrow_facets_from_env() -> list:

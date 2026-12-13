@@ -1,4 +1,4 @@
-"""Roll Origin's JWT signing key over, on the operator's acceptance (John, 2026-11-02).
+"""Roll Origin's JWT signing key over, on the operator's acceptance.
 
     python -m origin.scripts.rotate_signing_key --print          # mint the next pair, print it
     python -m origin.scripts.rotate_signing_key --accept KID     # make it current

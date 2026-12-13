@@ -5,6 +5,14 @@ All notable changes to `agience-origin` are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.7] - 2026-12-12
+
+### Added
+- The token endpoint's JWT bearer grant takes an identity assertion (ID-JAG) addressed to this authority from an issuer listed in `ID_JAG_ISSUERS`. It is checked through the provider's identity block, spent once, and answered with Origin's delegation for the person when the block's allow rules name the client for that person, by id, by everyone or by group. Discovery lists the grant once an issuer is trusted.
+
+### Changed
+- Comments and test notes state each rule as the rule, with no internal ids.
+
 ## [0.3.6] - 2026-12-12
 
 ### Fixed
@@ -133,7 +141,7 @@ All notable changes to `agience-origin` are recorded here. The format follows
 - The step-up page names the key being minted or revoked.
 
 ### Fixed
-- BUG-072: confirming a new account's address on Origin's own page, in the browser that signed up, starts the Origin session as a sign-in there does, so the web app opens signed in. A confirmation from any other page, or without that browser's verification nonce, starts no session.
+- Confirming a new account's address on Origin's own page, in the browser that signed up, starts the Origin session as a sign-in there does, so the web app opens signed in. A confirmation from any other page, or without that browser's verification nonce, starts no session.
 
 ## [0.2.24] - 2026-11-14
 
@@ -166,7 +174,7 @@ All notable changes to `agience-origin` are recorded here. The format follows
 ## [0.2.21] - 2026-11-12
 
 ### Fixed
-- The sign-in page names each button and field once (BUG-064). The one-time-code form's button reads "Sign in with this code" and its field "Email to send the code to", and the sign-up form's link reads "Already have an account? Go to sign-in". Before this, a screen reader or a script asking for "Sign in" got three buttons.
+- The sign-in page names each button and field once. The one-time-code form's button reads "Sign in with this code" and its field "Email to send the code to", and the sign-up form's link reads "Already have an account? Go to sign-in". Before this, a screen reader or a script asking for "Sign in" got three buttons.
 - Origin's tests hold stopping a job grant to one click in a signed-in session, as approving one already is (no step-up); no session, or another person's grant, is still refused. Tests only; nothing Origin runs changed.
 
 ## [0.2.20] - 2026-11-11
@@ -180,14 +188,14 @@ All notable changes to `agience-origin` are recorded here. The format follows
 ## [0.2.19] - 2026-11-11
 
 ### Fixed
-- A step-up's sign-in asks only for the password or passkey (BUG-055): it names the person as OIDC `login_hint`, and Origin's sign-in page fills in the account and puts the cursor in the password. The hint fills in the account and proves nothing; whoever signs in is still checked against the step-up's person.
-- A job's key release covers an artifact held in one its grant lists (BUG-052): `bind_to_job_reach` walks the read chain, as Mantle does, and still opens only the key that artifact is keyed under.
-- A refused job grant shows why and offers only Close (BUG-060): Approve stayed on the page, so each click took another sign-in and met the same refusal.
+- A step-up's sign-in asks only for the password or passkey: it names the person as OIDC `login_hint`, and Origin's sign-in page fills in the account and puts the cursor in the password. The hint fills in the account and proves nothing; whoever signs in is still checked against the step-up's person.
+- A job's key release covers an artifact held in one its grant lists: `bind_to_job_reach` walks the read chain, as Mantle does, and still opens only the key that artifact is keyed under.
+- A refused job grant shows why and offers only Close: Approve stayed on the page, so each click took another sign-in and met the same refusal.
 
 ## [0.2.18] - 2026-11-10
 
 ### Changed
-- Approving a timer or a run, or stopping its grant, asks once (BUG-055). Origin's job-grant page is the confirmation: its Approve goes straight into the step-up (the passkey prompt with no second confirm, or the sign-in with no start page asking again), and the approval finishes and the window closes on return, with no "Approve again". A stop starts its step-up as the page opens, the app having asked for exactly that. A change to how one signs in keeps its start page.
+- Approving a timer or a run, or stopping its grant, asks once. Origin's job-grant page is the confirmation: its Approve goes straight into the step-up (the passkey prompt with no second confirm, or the sign-in with no start page asking again), and the approval finishes and the window closes on return, with no "Approve again". A stop starts its step-up as the page opens, the app having asked for exactly that. A change to how one signs in keeps its start page.
 
 ### Fixed
 
@@ -199,7 +207,7 @@ All notable changes to `agience-origin` are recorded here. The format follows
 ## [0.2.16] - 2026-11-10
 
 ### Fixed
-- A step-up taken at Origin's own sign-in returns to the Origin page that asked for it (BUG-037). Approving a timer, linking or removing a sign-in, or adding a passkey without a passkey sends the person to sign in again; afterwards they were left on "return to Origin's page" with that page gone, in the same tab, so the approval never finished. The confirmation page now goes back to it, an Origin page only, where approving again sends the request on the proven step-up.
+- A step-up taken at Origin's own sign-in returns to the Origin page that asked for it. Approving a timer, linking or removing a sign-in, or adding a passkey without a passkey sends the person to sign in again; afterwards they were left on "return to Origin's page" with that page gone, in the same tab, so the approval never finished. The confirmation page now goes back to it, an Origin page only, where approving again sends the request on the proven step-up.
 
 ## [0.2.15] - 2026-11-10
 
@@ -209,7 +217,7 @@ All notable changes to `agience-origin` are recorded here. The format follows
 ## [0.2.14] - 2026-11-10
 
 ### Added
-- A timer runs on a job grant the person approves at Origin (BUG-024, BUG-035). A job grant may name a `reach`, the ids its delegations touch; a timer's (`lumen.timer.<timer id>`) must, over the person's own key and no collection, and no other grant may. Origin's `/job-grant` page shows the grant and makes it in the person's Origin session behind a step-up bound to its body, then posts its id back to the app's origin only. `POST /internal/job-delegation` mints, for Lumen on its own key, a five-minute delegation narrowed to Lumen or Crystal under the live timer grant it names (never another for the same timer), carrying `job_reach`; the server delegation and every hop exchanged from it keep it. A timer's grant releases no key share.
+- A timer runs on a job grant the person approves at Origin. A job grant may name a `reach`, the ids its delegations touch; a timer's (`lumen.timer.<timer id>`) must, over the person's own key and no collection, and no other grant may. Origin's `/job-grant` page shows the grant and makes it in the person's Origin session behind a step-up bound to its body, then posts its id back to the app's origin only. `POST /internal/job-delegation` mints, for Lumen on its own key, a five-minute delegation narrowed to Lumen or Crystal under the live timer grant it names (never another for the same timer), carrying `job_reach`; the server delegation and every hop exchanged from it keep it. A timer's grant releases no key share.
 
 ## [0.2.13] - 2026-11-10
 

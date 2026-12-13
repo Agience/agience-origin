@@ -110,8 +110,8 @@ def test_a_retried_withdrawal_is_taken_only_within_the_job_s_collections(custody
     af.ok(af.submit(c, _retry(("W",)), af.unedge("W", "Y"), compensates=secondary["seq"]))
 
 
-# -- John's decision (2026-11-03): "It's not a drop key. It's a grant with Add rights and nothing
-# else." Write-without-read is an Add grant at Origin; sealing what is added is Mantle's key
+# -- Not a drop key: a grant with Add rights and nothing else.
+# Write-without-read is an Add grant at Origin; sealing what is added is Mantle's key
 # material, never an authority object -------------------------------------------------------------
 
 PUB = "A" * 43 + "="

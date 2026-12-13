@@ -157,9 +157,9 @@ def _describe(method: str, path: str, body: Optional[str] = None,
         if reach_in:
             if not isinstance(reach_in, list):
                 raise HTTPException(status_code=400, detail="reach is a list of ids")
-            # A timer's grant (John, 2026-11-10): it acts as the person within what it names.
+            # A timer's grant: it acts as the person within what it names.
             if str(want.get("job") or "").startswith("lumen.run."):
-                # A workflow's one run, now (John, 2026-11-10).
+                # A workflow's one run, now.
                 return _fit_job_grant(f"run a workflow once ({want['job']}), until "
                                       f"{want['expires_at']}, reading, writing and running as you, in",
                                       [str(r) for r in reach_in], joiner=" ", unit="item")
@@ -276,8 +276,8 @@ def options(db: Session, person_id: str, method: str, path: str, body_sha256: st
     db.commit()
     if path.startswith(("/auth/me/job-grants", "/auth/me/keys")):
         # Asked on Origin's own job-grant (or key) page, in this Origin session, which names the grant: that
-        # page's Approve is the confirmation, so the sign-in follows it at once (John, 2026-11-10,
-        # BUG-055: one ask per decision; the start page asked a second time).
+        # page's Approve is the confirmation, so the sign-in follows it at once (one ask per
+        # decision).
         row = _live(db, ticket)
         row.confirmed_time = _now()
         db.commit()
@@ -494,8 +494,8 @@ def _require_approval(db: Session, person_id: str, header: str, digest: bytes) -
 
 def job_grant_needs_step_up(db: Session, person_id: str) -> bool:
     """Whether approving or stopping a job grant needs a step-up beyond the person's Origin session.
-    The one place a local policy tightens it. John, 2026-11-12: a valid signed-in session is
-    enough ("if you're logged in, don't ask to log in again"); a passkey is optional and, when the
+    The one place a local policy tightens it. A valid signed-in session is
+    enough (a person logged in is not asked to log in again); a passkey is optional and, when the
     person uses one, adds strength. Where the person's identity provider takes approvals, every job
     grant waits for one (`services.provider_approval`)."""
     from origin.services import provider_approval

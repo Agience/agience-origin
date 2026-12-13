@@ -1,6 +1,6 @@
 """What an invite leaves behind once it stops waiting: its stored address and its record's read.
 
-An invite's address (`InviteAddress`, BUG-069) is kept only while the invite waits to be claimed,
+An invite's address (`InviteAddress`) is kept only while the invite waits to be claimed,
 and its invitee reads the artifact recording it (`invread-<invite id>`, FR-004) only while it
 waits too, so the Inbox shows only waiting invites. Every grant entry the ledger appends for an
 invite, from any path (Origin's own session routes, or a change Mantle submits to
@@ -51,7 +51,7 @@ def pending(g, claims: int) -> bool:
 
 
 def forget_addresses(db: Session, *grant_ids: str) -> None:
-    """Delete the stored address of each named invite that is no longer pending (BUG-069)."""
+    """Delete the stored address of each named invite that is no longer pending."""
     from origin.models.authority_ledger import AuthorityGrant, InviteAddress
     gone = False
     for gid in grant_ids:

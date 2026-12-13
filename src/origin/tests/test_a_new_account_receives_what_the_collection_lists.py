@@ -1,4 +1,4 @@
-"""A new account receives what the operator's "New accounts receive" collection lists (BUG-091).
+"""A new account receives what the operator's "New accounts receive" collection lists.
 
 The collection's edges are the list: on each member, the person receives what the edge into it
 conducts, within the ceiling (the mask on the edge from the operator's "New account ceiling" into

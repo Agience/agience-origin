@@ -838,7 +838,7 @@ def links_to_conduct(db: Session) -> tuple:
 
 
 def conduct_existing_links(db: Session, operator_id: str, ref: str) -> list:
-    """The operator's rewrite of existing links (John, 2026-11-15): each link stored with the empty
+    """The operator's rewrite of existing links: each link stored with the empty
     mask is restated to conduct what a link its adder wrote now would (`link_mask`: the adder's
     actions less Share and Admin, and nothing without Share), one `edge.add` entry each, in
     `links_to_conduct` order. Returns the receipts."""
@@ -1752,7 +1752,7 @@ def _alert_seed_grant(db: Session, b: dict, seq: int, ref: str) -> None:
 
 def _alert(db: Session, b: dict, seq: int, actor: str, why: str, *, bootstrap: bool = False,
            ref: str = "") -> None:
-    """Raise the operator alerts this appended entry calls for (John, 2026-11-02): a live allow
+    """Raise the operator alerts this appended entry calls for: a live allow
     grant carrying Admin, and any live allow grant on the Authorities collection Origin has
     pinned (a platform-admin appointment, or a grant on its way to one). Recorded in
     `operator_alerts`, which the console lists, and logged. An alert never refuses the entry."""

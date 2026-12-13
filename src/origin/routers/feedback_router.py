@@ -1,4 +1,4 @@
-"""Feedback from the Help panel's "Send feedback" (John, 2026-11-14): text, from anyone, filed as
+"""Feedback from the Help panel's "Send feedback": text, from anyone, filed as
 an item in the platform's own "Feedback" collection, which Agience's team reads from Backlog ·
 Incoming.
 

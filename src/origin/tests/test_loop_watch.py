@@ -1,4 +1,4 @@
-"""A held event loop writes every thread's stack, and a turning one writes nothing (B-2015)."""
+"""A held event loop writes every thread's stack, and a turning one writes nothing."""
 
 from __future__ import annotations
 

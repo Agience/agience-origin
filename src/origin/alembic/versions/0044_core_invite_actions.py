@@ -3,7 +3,7 @@
 Revision ID: 0044_core_invite_actions
 Revises: 0043_core_invites
 
-Additive: one nullable column. The invite page names the role an invite grants (BUG-134); for an
+Additive: one nullable column. The invite page names the role an invite grants; for an
 invite on an item only Mantle's core holds, Origin keeps the actions its maker sent with the mail,
 as it keeps the name the owner confirmed. Reach stays the core's. A row kept before this column
 has none, and its page names no role.

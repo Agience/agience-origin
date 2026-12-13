@@ -2,7 +2,7 @@
 
 H1 The claim token never needs to reach Mantle, and Mantle could do nothing with it if it did:
    Origin makes every invite itself, targeted at the address the owner gives, mails the link there
-   (John, 2026-11-03), and lets only the person whose verified address it names claim it. A claim by
+, and lets only the person whose verified address it names claim it. A claim by
    anyone else refuses and spends nothing. The invite's context is Origin's to show, to a session.
 H2 The person's view of grants, and the prior state of every change to one, are Origin's own
    record: a grant is made, changed or revoked by its Origin id, built from what Origin holds, and
@@ -186,7 +186,7 @@ def test_a_claim_by_another_person_refuses_and_spends_nothing(custody_client, pe
 
 def test_a_claimed_invite_s_context_says_accepted_to_its_claimant_and_spent_to_others(
         custody_client, people, mail):
-    """BUG-135: the link of a claimed invite offers no second Accept."""
+    """The link of a claimed invite offers no second Accept."""
     c = custody_client
     alice, bob, mal = people["alice"], people["bob"], people["mal"]
     _own(c, alice)

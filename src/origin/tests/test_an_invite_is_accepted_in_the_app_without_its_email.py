@@ -1,5 +1,5 @@
 """An invite to someone with an account arrives in the app, and is accepted there with no email
-(FR-004, John, 2026-11-10).
+(FR-004).
 
 An invite to an account's id, or to its verified address, is listed for that person in their
 Origin session (`GET /auth/me/authority/invites/incoming`). They accept it

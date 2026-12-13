@@ -29,8 +29,8 @@ from origin.routers.scim_router import get_scim_provider
 from origin.routers.universal_logout_router import get_logout_provider
 
 #: The authenticators. `get_auth` everywhere; `get_console_auth` (the operator console's own token,
-#: an audience no other service receives) on `/oracle/*` alone, which by decision (John,
-#: 2026-11-01) must not accept an ordinary access token. `_require_operator` is still not one: it
+#: an audience no other service receives) on `/oracle/*` alone, which by decision
+#: must not accept an ordinary access token. `_require_operator` is still not one: it
 #: is the authorization and step-up on top of the console's authentication. `get_scim_provider`
 #: (an identity provider's SCIM credential, a server credential with the `scim` scope) on
 #: `/scim/v2/*` alone. `get_logout_provider` (a provider's Universal Logout credential, a server

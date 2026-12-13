@@ -23,7 +23,7 @@ it:
   job          a persona's server delegation carrying a timer's job grant (`job_grant`,
                `job_reach`), accepted at a key share release only (`verify_job_credential`). It
                opens the person's key for the artifacts its live grant lists, by id, and no other
-               (John, 2026-11-10).
+.
 
 Everything else is refused: no credential, a token another key signed, a platform service's token,
 a refresh or single-purpose token, an mcp_client token, a system delegation issued for another
@@ -33,7 +33,7 @@ Verifying a credential says who it is; it does not say what they reach. Origin d
 its own replica of the authority ledger (`authority_reach.Reach.may_release`, and the rules in
 `authority_ledger`).
 
-Background work runs only on a job grant (John, 2026-11-02): a person grants a named job over
+Background work runs only on a job grant: a person grants a named job over
 their own key, an Admin over a collection's, as a `job_grant` entry in the ledger. Under a live
 one, and only for its job, principal and collections, Mantle may ask Origin to mint a delegation
 (`POST /internal/custody-delegations/{principal_id}`, the job bound in its service token), minutes
@@ -106,8 +106,8 @@ class VerifiedCredential:
     reach: tuple = ()
 
 
-#: Ember's narrowed delegation acts, as an acting credential, for these scopes only (John,
-#: 2026-11-02): what each may do is the ledger's (`authority_ledger._decide_narrowed`), the reach
+#: Ember's narrowed delegation acts, as an acting credential, for these scopes only:
+#: what each may do is the ledger's (`authority_ledger._decide_narrowed`), the reach
 #: verdict's (`authority_router.reach_for_action`) and the first-share rule's to say, and none of
 #: them ever releases a content key.
 NARROWED_AUDIENCE = "ember"
@@ -400,7 +400,7 @@ def carries_job_grant(token: str) -> bool:
 
 def verify_job_credential(db: Session, token: str, *, rc=None) -> VerifiedCredential:
     """A timer's job delegation, as a persona exchanged it to call Mantle: a key share release's
-    acting credential for the artifacts its grant lists and nothing else (John, 2026-11-10: a job
+    acting credential for the artifacts its grant lists and nothing else (a job
     or persona opens a person's content key only under a live job grant the person approved at
     Origin, only for the artifacts in its reach, for its lifetime). Refuses with
     `CredentialRefused`.
@@ -490,7 +490,7 @@ def _held_in_reach(artifact_id: str, reach, rc) -> bool:
 def bind_to_job_reach(cred: VerifiedCredential, principal_id: str, artifact_id: Optional[str],
                       rc=None) -> None:
     """A job's delegation opens a key only for an artifact its grant lists, or one held under a
-    listed artifact along its origin edges (John, 2026-11-11, BUG-052: a run that links a
+    listed artifact along its origin edges (a run that links a
     collection reads the notes in it), and only the key that artifact is keyed under: its own
     collection's, by its creation edge, or the person's own master key."""
     if cred.kind != "job":
@@ -529,7 +529,7 @@ class IssuanceLimited(CredentialRefused):
 def mint_background_delegation(db: Session, principal_id: str, job: str,
                                ttl_seconds: int = DEFAULT_BACKGROUND_TTL) -> dict:
     """A delegation for one principal, for one named job, minted only under a live job grant
-    naming that job and covering that principal (John, 2026-11-02). Rate-limited per grant, each
+    naming that job and covering that principal. Rate-limited per grant, each
     one recorded, and the operator alerted once per grant per hour. Returns
     `{"token", "jti", "expires_at", "job_grant"}`; the token is not kept."""
     import json as _json

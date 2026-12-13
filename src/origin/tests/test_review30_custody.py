@@ -10,7 +10,7 @@ old ledger's `root.confirm_empty` entry, and compares them with the tables.
 F3. A memoized full reader-Admin answer lapses when the earliest of the subject's grants it rested
 on expires.
 
-F4 (John, 2026-11-08: rotate, do not confirm). A charged root's master key opens for its own
+F4 (rotate, do not confirm). A charged root's master key opens for its own
 principal alone, permanently: there is no confirmation. `root.confirm_empty` is kept only so an
 old ledger replays; no new one is taken. The operator may grant `platform.custody` over a charged
 root's key, the new key step 21 rotates it to, so step 23 can split it; Origin names the charged

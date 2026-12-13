@@ -1,7 +1,7 @@
 """A pending email invite shows whom it went to, and when, to the people who may share the item
-(BUG-069; John, 2026-11-14: store it at Origin, owner-only), and only to an admin of it: someone who
-may share but not administer sees the invite and its claims, never the address (B-5087). A member is
-named by display name, else verified address (BUG-078).
+(stored at Origin, owner-only), and only to an admin of it: someone who
+may share but not administer sees the invite and its claims, never the address. A member is
+named by display name, else verified address.
 
 The ledger keeps only an invited address's digest. Origin's own `invite_addresses` row holds the
 address and the sent time; it is never a ledger entry, so Mantle's feed never carries it. It is
@@ -120,7 +120,7 @@ def test_an_accepted_invite_forgets_its_address_and_names_the_member(custody_cli
     grants = c.get("/auth/me/authority/grants", params={"resource_id": "W"},
                    headers=_hdr()).json()["grants"]
     member = next(g for g in grants if g["grantee_id"] == str(bob))
-    # No display name: named by the verified address, never "Someone (<id>)" (BUG-078).
+    # No display name: named by the verified address, never "Someone (<id>)".
     assert member["grantee_name"] == "bob@team.test"
 
 

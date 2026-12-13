@@ -34,6 +34,7 @@ from sqlalchemy.orm import Session
 
 from origin.services import refresh_tokens as _refresh_tokens
 from origin.services import agent_sessions as _agent_sessions
+from origin.services import id_jag as _id_jag
 from origin import config
 from origin.db import oauth_clients as db_oauth_clients
 from origin.db import person_identities as db_person_identities
@@ -704,7 +705,7 @@ TIMER_AUDIENCES = ("lumen", "crystal")
 @internal_router.post("/job-delegation")
 def internal_job_delegation(body: _JobDelegationRequest, auth: AuthContext = Depends(get_auth),
                             db: Session = Depends(get_db)):
-    """A delegation for a timer's firing (John, 2026-11-10: timers run on an Origin job grant),
+    """A delegation for a timer's firing (timers run on an Origin job grant),
     asked by Lumen on its own key. Minted only under the person's live grant for that timer's job
     (`lumen.timer.<id>`, made at Origin's page with a step-up), narrowed to Lumen or Crystal with
     that audience's own scope, five minutes and never past the grant, carrying the grant's reach
@@ -740,7 +741,7 @@ def internal_job_delegation(body: _JobDelegationRequest, auth: AuthContext = Dep
         raise HTTPException(status_code=403, detail=f"{body.audience} is not a narrow audience")
     now = datetime.now(timezone.utc)
     if run:
-        # A run's grant is used once (John, 2026-11-10): one delegation, to Crystal, then none.
+        # A run's grant is used once: one delegation, to Crystal, then none.
         # Claimed by a row keyed on the grant, so two requests at once cannot both pass: the second
         # fails on the primary key, not on a count it read before the first wrote.
         from sqlalchemy.exc import IntegrityError
@@ -2590,8 +2591,13 @@ async def token_endpoint(
     actor_token_type: Optional[str] = Form(None),
     resource: Optional[str] = Form(None),
     parent: Optional[str] = Form(None),
+    assertion: Optional[str] = Form(None),
     db: Session = Depends(get_db),
 ):
+    if grant_type == _id_jag.GRANT:
+        # An identity assertion (ID-JAG) from a provider the admin trusts: Origin's delegation for
+        # the person it names, when the admin's policy allows its client (RFC 7523 grant).
+        return JSONResponse(await _id_jag.exchange(db, assertion))
     if grant_type == _TOKEN_EXCHANGE and actor_token_type == _agent_sessions.KEY_TOKEN_TYPE:
         # An agent's Key artifact token (FR-032): the key is the actor and names its person, so a
         # subject, when sent, is the same key.
@@ -4467,7 +4473,7 @@ async def sign_out_everywhere(auth: AuthContext = Depends(get_auth), db: Session
     n = end_all_sign_ins(db, who)
     db.commit()
     from origin.services import signout_notice
-    await signout_notice.send_now()          # the authority service hears of it at once (B-5131)
+    await signout_notice.send_now()          # the authority service hears of it at once
     jobs = _ledger.revoke_person_job_grants(db, who)
     return {"signed_out": True, "revoked": n, "job_grants_revoked": jobs}
 
@@ -4538,7 +4544,7 @@ async def revoke_my_job_grant(grant_id: str, request: Request,
     return {"grant_id": grant_id, "revoked": True}
 
 
-# -- the person's own grant keys, at Origin's own page (John, 2026-11-14) -------------------------
+# -- the person's own grant keys, at Origin's own page -------------------------
 
 @auth_router.get("/me/keys")
 async def my_keys(request: Request, auth: AuthContext = Depends(get_auth),
@@ -4628,7 +4634,7 @@ async def person_reauth_complete(request: Request, code: str, state: str,
     row = person_step_up.complete(db, state, code, authorization_codes, _CODE_TTL,
                                   session_sha256=origin_session.digest_of(request))
     # Back to the Origin page that asked, in this tab, where the request is sent with the proven
-    # ticket (`web/reauth-complete.js`, BUG-037).
+    # ticket (`web/reauth-complete.js`).
     from origin.main import PASSKEY_PAGE_CSP
     return HTMLResponse(
         "<!doctype html><meta charset=utf-8><title>Confirmed</title>"
@@ -4777,7 +4783,8 @@ def _discovery_document() -> dict:
         "userinfo_endpoint": f"{base_url}/auth/userinfo",
         "jwks_uri": f"{base_url}/.well-known/jwks.json",
         "response_types_supported": ["code"],
-        "grant_types_supported": ["authorization_code", "refresh_token", "client_credentials"],
+        "grant_types_supported": ["authorization_code", "refresh_token", "client_credentials"]
+        + ([_id_jag.GRANT] if config.ID_JAG_ISSUERS else []),
         "code_challenge_methods_supported": ["S256"],
         "scopes_supported": ["read", "write", "openid", "email", "profile"],
         "token_endpoint_auth_methods_supported": ["none", "client_secret_post"],

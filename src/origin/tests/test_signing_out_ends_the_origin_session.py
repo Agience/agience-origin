@@ -72,7 +72,7 @@ def test_sign_out_ends_the_session_it_carries(custody_client, people):
 
 
 def test_a_refused_mint_logs_why_the_session_is_not_live(custody_client, people, caplog):
-    """Each 401 names its case (B-6247): the rc.2 passes got minutes of refused mints, and Origin
+    """Each 401 names its case: the rc.2 passes got minutes of refused mints, and Origin
     logged nothing that told a dropped cookie from an ended session."""
     import logging
     from origin.services import origin_session

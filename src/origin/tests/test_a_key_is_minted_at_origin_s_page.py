@@ -1,4 +1,4 @@
-"""Grant keys are minted, listed and revoked at Origin's own page (John, 2026-11-14).
+"""Grant keys are minted, listed and revoked at Origin's own page.
 
 A key is a `key` ledger entry (the token's sha256 and last four characters, never the token) and
 one `grant` per member, whose grantee (type `grant`) is the key. It is made only in the person's

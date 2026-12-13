@@ -1,4 +1,4 @@
-"""Authority changes made in the person's own Origin session (review 12, John 2026-11-03).
+"""Authority changes made in the person's own Origin session.
 
 Mantle holds every person's access token, so no change to authority is taken on one: the web app
 calls Origin directly, carrying the person's Origin session cookie (HttpOnly, SameSite=Strict on
@@ -28,7 +28,7 @@ from Origin's replica in the session. A direct grant, its change and its revoke 
 on the person's proof for exactly that entry (`POST /auth/me/authority/grant-proof`), which Origin
 co-signs; no route here makes, changes or revokes one. The generic route makes edge changes only.
 
-Invites are Origin's to make and to mail (review 13, H1; John, 2026-11-03). Origin mints the
+Invites are Origin's to make and to mail. Origin mints the
 claim token, targets the invite at the address the owner gives (claimable once, by the person whose
 verified address it is), and mails the link there, as it mails sign-in codes. The token is in that
 mail alone: no answer carries it, Mantle never sees the address or the link, and a claim by anyone
@@ -225,17 +225,17 @@ def _display_name(db: Session, person_id: str) -> str:
 def _listed(db: Session, g, admin: bool = False) -> dict:
     """A grant as the sharing dialog lists it: a person grantee named, and an invite with how many
     times it was claimed, so a spent one is shown as spent. A pending invite's address and sent time
-    go only to an admin of the item (admin), the owner John's decision of 2026-11-14 names."""
+    go only to an admin of the item (admin)."""
     v = _grant_view(g)
     if g.grantee_type == "user":
-        # By display name, else verified address, as an invite names its sender (BUG-078).
+        # By display name, else verified address, as an invite names its sender.
         v["grantee_name"] = _inviter(db, g.grantee_id)
     if g.grantee_type == "invite":
         from origin.models.authority_ledger import AuthorityGrant, InviteAddress
         v["max_claims"] = g.max_claims
         v["claims"] = (db.query(AuthorityGrant)
                        .filter(AuthorityGrant.claimed_from == g.grant_id).count())
-        # Whom a pending email invite went to, and when (BUG-069): only while it is pending.
+        # Whom a pending email invite went to, and when: only while it is pending.
         waiting = admin and invite_settle.pending(g, v["claims"])
         sent = db.get(InviteAddress, g.grant_id) if waiting else None
         if sent is not None:
@@ -373,7 +373,7 @@ def preview(request: Request, body: dict = Body(...), db: Session = Depends(get_
 @authority_session_router.get("/grants")
 def list_grants(request: Request, resource_id: str, db: Session = Depends(get_db)):
     """Origin's own record of the grants on a resource, for a person who may share it: names for
-    each person grantee, and a pending invite's address and sent time only for an admin (B-5087)."""
+    each person grantee, and a pending invite's address and sent time only for an admin."""
     from origin.models.authority_ledger import AuthorityGrant
 
     person = _person(request, db)
@@ -418,7 +418,7 @@ def _for(db: Session, person: str, inv) -> bool:
 
 @authority_session_router.post("/invites")
 async def make_invite(request: Request, body: dict = Body(...), db: Session = Depends(get_db)):
-    """An invite Origin makes and mails (John, 2026-11-03): targeted at the address the owner
+    """An invite Origin makes and mails: targeted at the address the owner
     gives, claimable once, its link in that mail alone."""
     import hashlib
     import secrets as _secrets
@@ -546,7 +546,7 @@ async def mail_invite(invite_id: str, request: Request, body: dict = Body(...),
 async def _mail_core_invite(invite_id: str, person: str, owner, email: str, body: dict,
                             db: Session) -> dict:
     """Mail an invite made at Mantle on an item only its core holds, which Origin's ledger never
-    sees (B-7107): kept as a core invite (`services.core_invites`), about the person it goes to and
+    sees: kept as a core invite (`services.core_invites`), about the person it goes to and
     nothing about reach, then mailed as any invite. The core checks the token when it is claimed."""
     from origin import config
     from origin.services import core_invites, email_service
@@ -659,7 +659,7 @@ def invite_context(request: Request, body: dict = Body(...), db: Session = Depen
     state = v["state"]
     if state == "active":
         # A claimed invite stays active in the ledger; the page is told it is spent, and its
-        # claimant that they accepted it, so neither is offered Accept again (BUG-135).
+        # claimant that they accepted it, so neither is offered Accept again.
         claims = db.query(AuthorityGrant).filter(AuthorityGrant.claimed_from == inv.grant_id)
         if claims.filter(AuthorityGrant.grantee_id == str(person)).count():
             state = "accepted"

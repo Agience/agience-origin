@@ -1,4 +1,4 @@
-/* A timer's job grant, approved or stopped at Origin's own page (John, 2026-11-10).
+/* A timer's job grant, approved or stopped at Origin's own page.
  *
  * The app opens this page with the grant to make (`job`, `reach`, `days`, `title`) or the grant to
  * stop (`revoke`), and `back`, its own origin, which Origin checked before serving the page. The
@@ -21,7 +21,7 @@
   const maxDays = isWindow ? 7 : 30;
   const days = Math.max(1, Math.min(maxDays, parseInt(q.get("days") || String(maxDays), 10)
                                              || maxDays));
-  /* A workflow's one run, now: ten minutes, and used once (John, 2026-11-10). */
+  /* A workflow's one run, now: ten minutes, and used once. */
   const isRun = job.indexOf("lumen.run.") === 0;
   const PATH = "/auth/me/job-grants";
 
@@ -29,7 +29,7 @@
     if (window.opener && back) window.opener.postMessage(message, back);
   }
   /* Origin refused the grant: the same request is refused again, so Approve is not offered again
-   * (BUG-060, 2026-11-11: each Approve took another sign-in and the same refusal). */
+   * (each Approve took another sign-in and the same refusal). */
   function refused(detail) {
     sessionStorage.removeItem(KEY);
     show(detail || "Refused.", "err");
@@ -104,7 +104,7 @@
     });
   }
 
-  /* Decided: the page offers nothing more to press while it closes (BUG-055: a second press in the
+  /* Decided: the page offers nothing more to press while it closes (a second press in the
    * moment before the window closed sent a second grant). */
   function decided() {
     $("#approveBtn").classList.add("hidden");
@@ -119,7 +119,7 @@
       return true;
     }
     const body = bodyFor();
-    // One click in a signed-in Origin session (John, 2026-11-12): no re-sign-in.
+    // One click in a signed-in Origin session: no re-sign-in.
     const out = await authed("POST", PATH, body, {});
     if (!out.ok) { refused(out.detail); return true; }
     sessionStorage.removeItem(KEY);
@@ -145,8 +145,8 @@
     $("#signin").classList.remove("hidden");
   } else {
     render();
-    /* Back from the sign-in that proved this approval: it finishes on its own (John, 2026-11-10,
-     * BUG-055: the person approved once; asking "Approve again" was a second ask). */
+    /* Back from the sign-in that proved this approval: it finishes on its own
+     * (the person approved once; asking "Approve again" would be a second ask). */
     try {
       const p = JSON.parse(sessionStorage.getItem("pending_step_up") || "null");
       const forPath = revoke ? "/auth/me/job-grants/" + encodeURIComponent(revoke) + "/revoke" : PATH;
@@ -155,7 +155,7 @@
         approve().catch(function (e) { show("Cancelled: " + e.message, "err"); });
       } else if (revoke) {
         /* Stopping a grant only takes authority away, and the app already asked for exactly this
-         * ("Stop it at Origin"): the step-up starts at once, the one ask left (BUG-055). */
+         * ("Stop it at Origin"): the step-up starts at once, the one ask left. */
         approve().catch(function (e) { show("Cancelled: " + e.message, "err"); });
       }
     } catch (e) { /* nothing pending */ }

@@ -282,7 +282,7 @@ def test_without_a_passkey_the_person_re_authenticates_on_origin_s_page(custody_
     assert _send(c, "POST", LINK, alice_token, body, f"reauth:{ticket}").status_code == 403
     done = _complete_fresh(c, ticket, "google", "alice-google", "alice@team.test")
     assert done.status_code == 200
-    # It goes back to the Origin page that asked (BUG-037), by Origin's own script, never inline.
+    # It goes back to the Origin page that asked, by Origin's own script, never inline.
     assert '<script src="/web/reauth-complete.js"></script>' in done.text
     csp = done.headers["content-security-policy"]
     assert "script-src 'self'" in csp and "'unsafe-inline'" not in csp.split("script-src")[1].split(";")[0]
@@ -332,7 +332,7 @@ def test_a_new_identity_does_not_join_an_account_by_email(custody_client):
 
 
 def test_a_job_grant_s_step_up_goes_straight_to_sign_in(custody_client):
-    """BUG-055 (John, 2026-11-10: one ask per decision). A job grant is approved on Origin's own
+    """One ask per decision. A job grant is approved on Origin's own
     page, which names it; its re-authentication goes straight to the sign-in, already confirmed, and
     no start page asks again. A change to how one signs in still shows its start page."""
     c = custody_client
@@ -353,7 +353,7 @@ def test_a_job_grant_s_step_up_goes_straight_to_sign_in(custody_client):
 
 
 def test_a_step_up_s_sign_in_asks_only_for_the_password(custody_client):
-    """BUG-055 follow-up (2026-11-10): the step-up's sign-in asked for the email again. It names
+    """The step-up's sign-in does not ask for the email again. It names
     the person (OIDC `login_hint`), and Origin's page fills it in and asks for the password."""
     from urllib.parse import parse_qs, urlsplit
     c = custody_client

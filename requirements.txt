@@ -27,8 +27,9 @@
 # pin, which is a second reason this is a floor and never `==`.) 0.1.8 is the floor now:
 # `origin.services.shamir` re-exports `prism.trust.shamir`, which 0.1.8 introduced. 0.1.9 is the
 # floor now: Origin reads `prism.trust.service_identity.SERVER_DELEGATION_SIGNERS` and
-# `prism.trust.use_verdict`, which shipped after the tagged 0.1.8.
-agience-prism[trust]>=0.1.9
+# `prism.trust.use_verdict`, which shipped after the tagged 0.1.8. 0.1.13 is the floor now:
+# `services.id_jag` checks an assertion's audience through `IdentityProvider.decode(verify_aud=)`.
+agience-prism[trust]>=0.1.13
 
 # Authentication & Security
 authlib==1.6.9

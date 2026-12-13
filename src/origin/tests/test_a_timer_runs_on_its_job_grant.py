@@ -1,4 +1,4 @@
-"""A timer runs on an Origin job grant (John, 2026-11-10, BUG-024 and BUG-035).
+"""A timer runs on an Origin job grant.
 
 Arming a timer is a job grant the person makes at Origin's page, in their Origin session with a
 step-up: job `lumen.timer.<timer id>`, over their own key, naming what the timer reaches (`reach`)

@@ -1,4 +1,4 @@
-/* A grant key, minted or revoked at Origin's own page (John, 2026-11-14).
+/* A grant key, minted or revoked at Origin's own page.
  *
  * The app opens this page with the key to make (`name`, `members` as `id:read+update,id2:read`,
  * a member's role after a `|`, URL-encoded, as `id:update|role`, `days` up to 90, `agent`) or

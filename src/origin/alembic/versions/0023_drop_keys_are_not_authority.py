@@ -1,4 +1,4 @@
-"""Drop keys are not part of the authority model (John, 2026-11-03).
+"""Drop keys are not part of the authority model.
 
 Revision ID: 0023_drop_keys_are_not_authority
 Revises: 0022_email_verified_default_off

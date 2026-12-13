@@ -1,4 +1,4 @@
-"""invite_addresses: the address an email invite went to, and when (BUG-069; John, 2026-11-14).
+"""invite_addresses: the address an email invite went to, and when, stored at Origin, owner-only.
 
 Revision ID: 0033_invite_addresses
 Revises: 0032_authority_keys

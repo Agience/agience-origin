@@ -1,4 +1,4 @@
-"""The home node, while it is the test gate, holds test custody over its own keys (John, 2026-11-11).
+"""The home node, while it is the test gate, holds test custody over its own keys.
 
 A run, a timer and their approvals are then accepted on the home node before promote. Test custody
 claims no separation: what keeps it apart from production is an issuer production never trusts,

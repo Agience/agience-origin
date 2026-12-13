@@ -1,4 +1,4 @@
-"""Review 12 (John, 2026-11-03): authority changes happen at Origin.
+"""Review 12: authority changes happen at Origin.
 
 Mantle holds every person's access token and every delegation made for them, so no entry that
 changes authority (a grant, an invite, a deny, a change to what an edge conducts, a job grant) is

@@ -1,4 +1,4 @@
-"""authority_keys: grant keys a person mints at Origin's own page (John, 2026-11-14).
+"""authority_keys: grant keys a person mints at Origin's own page.
 
 Revision ID: 0032_authority_keys
 Revises: 0031_job_grant_reach

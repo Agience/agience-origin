@@ -371,7 +371,7 @@ def platform_users(request: Request, limit: int = 100, offset: int = 0,
 # -- Mantle's questions of the replica: reach for an action, and its store's digest (M3) ---------
 
 #: The verdicts a narrowed delegation may ask, by action, for the scopes that make the act: a
-#: verdict is not a key (John, 2026-11-02).
+#: verdict is not a key.
 _NARROWED_VERDICTS = {"read": ("ember:read",), "create": ("ember:memory",),
                       "add": ("ember:memory",)}
 

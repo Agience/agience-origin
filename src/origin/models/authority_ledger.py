@@ -164,7 +164,7 @@ class AuthorityRoot(Base):
 
 
 class OperatorAlert(Base):
-    """Something the operator is told of (John, 2026-11-02: detect-and-revoke plus alert): every
+    """Something the operator is told of (detect-and-revoke plus alert): every
     grant carrying Admin, and every grant on the platform's Authorities collection, as Origin
     co-signed it. The console lists them (`GET /oracle/alerts`) and acknowledges them."""
 
@@ -183,7 +183,7 @@ class OperatorAlert(Base):
 
 
 class AuthorityKey(Base):
-    """A grant key the person minted at Origin's own page (John, 2026-11-14), as the ledger
+    """A grant key the person minted at Origin's own page, as the ledger
     applied it: the token's sha256 and non-secret tail (never the token), its name, the agent it
     is for (FR-028), until when, and whether it is live. What it carries is its member grants."""
 
@@ -201,8 +201,8 @@ class AuthorityKey(Base):
 
 
 class InviteAddress(Base):
-    """The address an email invite was sent to, and when (BUG-069; John, 2026-11-14: stored at
-    Origin, owner-only). The ledger keeps only the address's digest; this row lets the people who
+    """The address an email invite was sent to, and when (stored at Origin,
+    owner-only). The ledger keeps only the address's digest; this row lets the people who
     may share the item see whom a pending invite went to. It is Origin's own, never a ledger entry,
     so Mantle's feed never carries it, and it is deleted once the invite is no longer pending."""
 
@@ -251,7 +251,7 @@ class SignoutNotice(Base):
 
 
 class AuthorityJobGrant(Base):
-    """A named background job's own narrow authority (John, 2026-11-02), as the ledger applied
+    """A named background job's own narrow authority, as the ledger applied
     it: which job, over which key principal and collections, until when. Granted by the person
     whose key it is or an Admin of each collection (the operator for the platform's own principal),
     revocable. A background delegation is minted only under a live one."""

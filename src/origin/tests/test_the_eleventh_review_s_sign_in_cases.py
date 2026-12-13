@@ -1,6 +1,6 @@
 """Review 11's sign-in, token and page cases (2026-11-02).
 
-John  Ember's share is gone: `ember:share` is never issued. A malformed `NARROW_AUDIENCES` fails
+H1    Ember's share is gone: `ember:share` is never issued. A malformed `NARROW_AUDIENCES` fails
       closed: no narrowed audience at all.
 H2    A retired signing key leaves Origin's public JWKS once the longest token lifetime has passed.
 H3    Persona servers (Iris, Lumen, Sage, Crystal) get narrowed delegations like Ember: their own
@@ -45,7 +45,7 @@ def _refresh(c, rt, client_id="platform"):
     return c.post("/auth/token", data=data)
 
 
-# -- John: no Ember share -------------------------------------------------------------------------
+# -- H1: no Ember share ---------------------------------------------------------------------------
 
 def test_ember_is_never_issued_a_share(custody_client):
     from origin import config
@@ -241,7 +241,7 @@ def test_no_origin_page_carries_inline_script_or_handlers():
 
 
 def test_stopping_a_job_grant_is_one_click_in_a_signed_in_session(custody_client):
-    """John, 2026-11-12: stop is one click with a valid session, no step-up (origin `4f2c2cd`). It
+    """Stop is one click with a valid session, no step-up (origin `4f2c2cd`). It
     stays the person's own: no session, or another person's grant, is refused."""
     from origin.tests.test_background_work_runs_on_a_job_grant import _root
     from origin.tests.test_the_ninth_review_s_job_grant_cases import PATH, _days, _page_grant

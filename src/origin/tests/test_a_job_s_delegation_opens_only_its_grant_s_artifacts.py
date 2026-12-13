@@ -1,5 +1,5 @@
 """A job's delegation opens a person's content key only for the artifacts its job grant lists
-(John, 2026-11-10, Q9).
+.
 
 A timer's firing reaches Mantle on a persona's server delegation that carries its job grant
 (`job_grant`, `job_reach`). At a key share release, and there alone, Origin takes it as the
@@ -147,7 +147,7 @@ def test_a_server_delegation_with_no_job_still_opens_nothing(custody_client, peo
 
 
 def test_it_opens_the_key_of_an_item_held_in_a_collection_its_grant_lists(custody_client, people):
-    """BUG-052 (John, 2026-11-11): a run whose grant lists a collection reads the notes created in
+    """A run whose grant lists a collection reads the notes created in
     it, under the collection's own key. A note in another collection the person reaches stays shut."""
     c, alice = custody_client, people["alice"]
     _armed(c, alice, reach=("K",))

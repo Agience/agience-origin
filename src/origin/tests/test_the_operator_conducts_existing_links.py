@@ -1,4 +1,4 @@
-"""The operator's rewrite of existing links (John, 2026-11-15): a link stored with the empty mask
+"""The operator's rewrite of existing links: a link stored with the empty mask
 is restated to conduct what a link its adder wrote now would (`link_mask`: the adder's actions less
 Share and Admin, and nothing without Share); every other link, and every other edge, keeps its
 mask. A restated link never conducts Share or Admin. Running it again changes nothing."""

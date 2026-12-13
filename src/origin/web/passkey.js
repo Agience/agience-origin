@@ -84,7 +84,7 @@ async function stepUp(method, path, bodyText, asked) {
     return null;
   }
   /* `asked`: the page already asked for exactly this (its own Approve), so the passkey prompt is
-   * the only one (John, 2026-11-10, BUG-055: one ask per decision). */
+   * the only one (one ask per decision). */
   if (!asked && !window.confirm("Origin is asking for your passkey to: " + (o.data.action || path) +
                                 ". Continue?")) return null;
   const cred = await navigator.credentials.get(requestOptions(o.data.options));

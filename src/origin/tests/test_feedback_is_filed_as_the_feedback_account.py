@@ -1,5 +1,5 @@
 """Feedback is filed in the Feedback collection as the feedback account, never as the sender, and
-only for a real request; the sender hears the same thank-you either way (John, 2026-11-14)."""
+only for a real request; the sender hears the same thank-you either way."""
 from __future__ import annotations
 
 import json

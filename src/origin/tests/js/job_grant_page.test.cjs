@@ -1,5 +1,5 @@
 // `web/job-grant-page.js` under stubbed browser globals: a refused grant leaves only Close
-// (BUG-060, 2026-11-11: Approve stayed, and each click took another sign-in and the same 403).
+// (Approve stayed, and each click took another sign-in and the same 403).
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");

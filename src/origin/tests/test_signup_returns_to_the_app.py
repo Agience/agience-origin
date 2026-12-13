@@ -229,7 +229,7 @@ def test_authorize_register_refuses_a_taken_address_with_the_same_sentence(db_cl
 
 
 def test_the_name_given_at_sign_up_is_the_account_s_name(db_client):
-    """BUG-088: the person names themselves at sign-up; the account carries that name, never the
+    """The person names themselves at sign-up; the account carries that name, never the
     address's local part."""
     from origin.db import persons as db_persons
     from origin.db.session import SessionLocal
@@ -328,7 +328,7 @@ def test_the_starting_browser_with_its_nonce_is_signed_in(db_client):
 
 
 def test_the_starting_browser_confirms_without_the_password_again(db_client):
-    """BUG-089: the browser that registered holds the nonce and chose the password; the link it
+    """The browser that registered holds the nonce and chose the password; the link it
     opens confirms the address and signs it in without asking for the password again."""
     token = _register_and_capture_link(db_client, "again@example.com", "again-browser-nonce")
     r = db_client.post("/auth/email/verify-confirm",

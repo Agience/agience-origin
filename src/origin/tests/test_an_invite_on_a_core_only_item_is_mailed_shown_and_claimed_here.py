@@ -179,7 +179,7 @@ def test_a_token_already_kept_for_another_invite_is_refused(custody_client, worl
 
 def test_the_invite_page_names_what_a_core_invite_grants_as_its_maker_sent_it(
         custody_client, world, mailed):
-    """BUG-134: the page names the role an invite grants. A core invite's actions come with its
+    """The page names the role an invite grants. A core invite's actions come with its
     mail and are kept with it; the page gets them, and the item's name, from invite-context."""
     c = custody_client
     _session(c, world["alice"][0])

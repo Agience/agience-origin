@@ -438,7 +438,7 @@ async def lifespan(app: FastAPI):
     sweep = resend = None
     if os.getenv("ORIGIN_SKIP_DB_SETTINGS") != "1":
         sweep = asyncio.create_task(_sweep_hourly())
-        # Sign-out notices the authority service has not taken yet, sent again (B-5131).
+        # Sign-out notices the authority service has not taken yet, sent again.
         from origin.services import signout_notice
         resend = asyncio.create_task(signout_notice.resend_forever())
     # A held event loop stops every request at once and logs nothing; this writes its stacks.
@@ -886,7 +886,7 @@ def _app_origins() -> set:
 
 @app.get("/job-grant", include_in_schema=False)
 def job_grant_page(back: str = "", job: str = "", revoke: str = "") -> Response:
-    """Where a person approves, or stops, a timer's job grant (John, 2026-11-10): the app opens it
+    """Where a person approves, or stops, a timer's job grant: the app opens it
     with the grant to make (`job`, `reach`, `days`, `title`) or the one to revoke (`revoke`), and
     `back`, the app's origin. The grant is made here, in the person's Origin session with a fresh
     step-up bound to its body, and its id is posted back to `back` only, which must be the app or
@@ -916,7 +916,7 @@ def approvals_page() -> Response:
 
 @app.get("/key", include_in_schema=False)
 def key_page(back: str = "") -> Response:
-    """Where a person mints, or revokes, a grant key (John, 2026-11-14): the app opens it with the
+    """Where a person mints, or revokes, a grant key: the app opens it with the
     key to make (`name`, `members`, `days`, `agent`) or the one to revoke (`revoke`), and `back`,
     the app's origin. The key is minted here, in the person's Origin session; its token is shown on
     this page once and goes nowhere else, and only its id is posted back to `back`."""

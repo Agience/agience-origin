@@ -67,7 +67,7 @@ def test_a_held_access_token_alone_makes_no_job_grant(custody_client):
 
 
 def test_the_page_route_needs_the_session_and_one_click_does_it(custody_client, monkeypatch):
-    # John, 2026-11-12: "if you're logged in, don't ask to log in again". The session approves; a
+    # A person logged in is not asked to log in again. The session approves; a
     # Mantle-held token alone never does; a local policy may still ask for a step-up.
     from origin.services import person_step_up
     c = custody_client

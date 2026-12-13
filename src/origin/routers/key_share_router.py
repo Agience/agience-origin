@@ -428,7 +428,7 @@ def get_share(principal_id: str, request: Request,
     acting = acting_credential(request, db, f"key share release: principal={principal_id}",
                                job=True, rc=rc)
     if acting.kind == "narrowed":
-        # Ember acts for a person without ever opening their content (John, 2026-11-02).
+        # Ember acts for a person without ever opening their content.
         logger.warning("key share release refused: principal=%s for=%s (a narrowed delegation)",
                        principal_id, acting.subject)
         raise HTTPException(status_code=403, detail="acting credential refused: a narrowed "

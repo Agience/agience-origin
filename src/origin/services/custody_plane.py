@@ -1,4 +1,4 @@
-"""Whether this node may hold custody: only isolated production (John, 2026-11-02).
+"""Whether this node may hold custody: only isolated production.
 
 Threshold custody is a claim that no single process on the box can open a person's key alone.
 The claim holds only where the services are hard-isolated from each other (each its own user,
@@ -74,7 +74,7 @@ HOME_DOMAIN = "home.agience.ai"
 
 
 def home_test_refusal() -> Optional[str]:
-    """Why the home node may not hold test custody, or None when it may (John, 2026-11-11).
+    """Why the home node may not hold test custody, or None when it may.
 
     While the home node is the test gate, it holds test custody over its own keys, so a run, a
     timer and their approvals can be accepted there before promote. Test custody claims no

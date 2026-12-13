@@ -1,5 +1,5 @@
 """Feedback is filed only when the request is real, within its length, and under its ceilings;
-otherwise nothing is filed and the sender is told nothing different (John, 2026-11-14)."""
+otherwise nothing is filed and the sender is told nothing different."""
 from __future__ import annotations
 
 import pytest

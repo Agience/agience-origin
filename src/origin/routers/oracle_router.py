@@ -182,7 +182,7 @@ def combine(body: dict = Body(...), db: Session = Depends(get_db), auth: AuthCon
 # Background work, and the authority ledger's integrity
 # ---------------------------------------------------------------------------
 #
-# Background work runs only on a job grant (John, 2026-11-02): a person grants a named job over
+# Background work runs only on a job grant: a person grants a named job over
 # their own key, an Admin over a collection's, as an entry in the ledger. The operator lists and
 # revokes them here, and grants jobs for the platform's own principal only. There is no standing
 # authority: what no one granted stays shut.

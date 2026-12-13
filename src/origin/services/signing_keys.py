@@ -1,4 +1,4 @@
-"""Origin's JWT signing key, and its rollover (John, 2026-11-02: rotate the root-era keys at cutover).
+"""Origin's JWT signing key, and its rollover (rotate the root-era keys at cutover).
 
 The current pair is `origin.private.pem` / `origin.public.pem` in Origin's keys folder, and its
 `kid` is in `origin.kid` (absent: `origin-1`, the kid every manifest has named so far). A rollover

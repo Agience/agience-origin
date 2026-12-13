@@ -1,8 +1,8 @@
 """A parent artifact exchanges for its child's token along a grant it holds (FR-007).
 
-John: "Grants are applied to artifacts. A job is an artifact and needs an invoke grant to start it.
-It should pass /exchange delegate token to downstream steps, which can be verified or exchanged per
-actor." Review 12's depth-1 rule is parent to child, along a grant the parent holds.
+Grants are applied to artifacts. A job is an artifact and needs an invoke grant to start it, and
+passes an exchanged delegate token to downstream steps, which can be verified or exchanged per
+actor. Review 12's depth-1 rule is parent to child, along a grant the parent holds.
 
 Grants are applied to artifacts, any kind: an artifact holds actions on another when a person who
 reaches each of them there, and Update on the holder, grants it in their Origin session. A
@@ -14,7 +14,7 @@ what the person reaches; anything else is refused. It lives five minutes and nev
 subject, and carries `act.sub` = the parent. A child's token exchanges again only for that child's
 own children, and the hop to the persona that runs the child keeps the parent on `act`.
 
-Ikailo, 2026-11-17: whichever artifact holds a step holds that step's grants. A workflow with
+Whichever artifact holds a step holds that step's grants. A workflow with
 inline steps is itself the holder: it holds Invoke on each operator and Read on each document its
 steps read, and the person's delegation exchanges for the workflow's own token, with no extra hop.
 A step that is its own artifact holds its own grants, and the workflow's token exchanges for it.

@@ -1,4 +1,4 @@
-"""Background work runs only on a job grant (John, 2026-11-02), and custody only on isolated
+"""Background work runs only on a job grant, and custody only on isolated
 production.
 
 A person grants a named background job narrow authority over their own key, and an Admin of a

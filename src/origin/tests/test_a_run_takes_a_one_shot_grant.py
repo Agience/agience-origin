@@ -1,4 +1,4 @@
-"""A workflow's Run now takes a one-shot job grant (John, 2026-11-10).
+"""A workflow's Run now takes a one-shot job grant.
 
 `lumen.run.<workflow>.<nonce>`: made at Origin's page with a step-up, over the person's own key,
 naming its reach; it ends within minutes, and only one delegation is ever minted under it, to

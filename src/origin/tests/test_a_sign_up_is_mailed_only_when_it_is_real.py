@@ -1,4 +1,4 @@
-"""FR-027 (John, 2026-11-14): Origin mails a sign-up only when it is certain the request is real.
+"""FR-027: Origin mails a sign-up only when it is certain the request is real.
 
 2026-11-14: bots registered dot-mangled addresses (`m.el.in.da..san.ch.ez2.0.1.2@gmail.com`), and
 Origin mailed each one: the owner got mail they never asked for, and a malformed address bounced.

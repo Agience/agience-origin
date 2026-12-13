@@ -226,7 +226,7 @@ def sign_out_everywhere(body: Revoke, request: Request, db: Session = Depends(ge
     n = end_all_sign_ins(db, who)
     db.commit()
     from origin.services import signout_notice
-    signout_notice.send_pending_now()        # the authority service hears of it at once (B-5131)
+    signout_notice.send_pending_now()        # the authority service hears of it at once
     jobs = _ledger.revoke_person_job_grants(db, who)
     return {"signed_out": True, "revoked": n, "job_grants_revoked": jobs}
 

@@ -295,7 +295,7 @@ async def send_invite(
 ) -> bool:
     """An invite to `resource_name`, from `from_name` at `from_email` (their verified address).
     The sender is named as the in-app invite names them: their display name with their address,
-    else their address alone (BUG-070: a mail that began "Someone (address)").
+    else their address alone (a mail that began "Someone (address)").
 
     The sender's name and the resource's name are text the inviter chose, so both are defanged
     (`origin.services.defang`) in every part, subject included, and escaped in the HTML: the only

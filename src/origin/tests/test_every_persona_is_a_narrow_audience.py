@@ -1,5 +1,5 @@
 """Every persona Chorus hosts is a narrow audience the app may call directly, and Crystal may hop
-to each (John, 2026-11-10, FR-006: aria, astra, ophan and seraph were refused, 400 "audience is not
+to each (FR-006: aria, astra, ophan and seraph were refused, 400 "audience is not
 a narrow audience")."""
 from __future__ import annotations
 

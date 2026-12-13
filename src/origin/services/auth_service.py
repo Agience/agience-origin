@@ -891,7 +891,7 @@ def issue_mantle_token(person, *, client_id: str) -> str:
     claims = {**person_token_claims(person, client_id=client_id), "aud": MANTLE_AUDIENCE}
     return create_jwt_token(claims, expires_hours=MANTLE_TOKEN_TTL_SECONDS / 3600.0)
 #: Scopes a narrowed delegation carries only when its exchange names them. None now: Ember's share,
-#: the one there was, is gone (John, 2026-11-02).
+#: the one there was, is gone.
 OPT_IN_SCOPES: frozenset = frozenset()
 
 

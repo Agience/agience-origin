@@ -1,6 +1,6 @@
 """Review 28 at Origin.
 
-M1 (John, 2026-11-08): a top-level collection's (a root's) master key is released to a full
+M1: a top-level collection's (a root's) master key is released to a full
 reader-Admin of the root: a subject holding Admin on the root who reaches every node whose root
 is that root for Read, with no deny on the way (`Reach.full_reader_admin`). The same rule decides
 who may grant a job over the root's key (L1), so a job grant never opens a key wider than its

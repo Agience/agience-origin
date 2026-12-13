@@ -1,4 +1,4 @@
-"""What stands between the Help panel's "Send feedback" and the item it files (John, 2026-11-14).
+"""What stands between the Help panel's "Send feedback" and the item it files.
 
 Feedback is text a person sends, signed in or not. It is filed only when the request is real, by
 the same tests a sign-up form passes (FR-027, `signup_guard`): the hidden field stays empty and the

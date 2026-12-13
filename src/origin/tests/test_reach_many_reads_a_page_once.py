@@ -1,5 +1,5 @@
 """`Reach.reaches_many` answers a page of members as `reaches` answers each one, and reads the
-subject's grants once and the page's incoming edges in one read (B-3585)."""
+subject's grants once and the page's incoming edges in one read."""
 from __future__ import annotations
 
 from collections import Counter

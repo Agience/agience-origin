@@ -1,4 +1,4 @@
-"""Existing accounts receive what "New accounts receive" lists only after an approval (BUG-091).
+"""Existing accounts receive what "New accounts receive" lists only after an approval.
 
 The dry run is an invoke on the collection: it lists every grant an account does not hold yet and
 files the list as one request on the collection, one step per grant. Whoever holds update on the

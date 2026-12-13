@@ -133,7 +133,7 @@ def test_login_is_the_form_even_WITH_a_session():
 
 
 def test_the_everywhere_actions_sit_under_their_own_heading():
-    """BUG-141: revoking every approval and signing out everywhere are a named group, so a screen
+    """Revoking every approval and signing out everywhere are a named group, so a screen
     reader announces what the two buttons act on."""
     import re
     page = (_WEB_DIR / "account.html").read_text(encoding="utf-8")

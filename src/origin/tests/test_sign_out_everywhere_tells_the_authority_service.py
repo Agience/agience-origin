@@ -1,4 +1,4 @@
-"""Sign-out everywhere sends the authority service Origin's signed sign-out notice (B-5131).
+"""Sign-out everywhere sends the authority service Origin's signed sign-out notice.
 
 The service admits a person's credential until it expires unless it hears that they signed out.
 With an authority service configured, a person's sign-out everywhere posts one notice for them to

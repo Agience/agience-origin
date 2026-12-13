@@ -1,4 +1,4 @@
-"""A job grant's reach: the ids a timer's delegations may touch (John, 2026-11-10).
+"""A job grant's reach: the ids a timer's delegations may touch.
 
 Revision ID: 0031_job_grant_reach
 Revises: 0030_charged_root_rotations

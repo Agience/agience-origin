@@ -1,4 +1,4 @@
-"""Crystal exchanges a delegation narrowed to the person's desktop relay, and nothing else does (B-892).
+"""Crystal exchanges a delegation narrowed to the person's desktop relay, and nothing else does.
 
 The relay is a narrow audience (`relay`, scope `relay:host`) with no server of its own: Crystal hosts
 it (`config.NARROW_HOSTS`). Crystal, signing as itself, exchanges that delegation for its own server

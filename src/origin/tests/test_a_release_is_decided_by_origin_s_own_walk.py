@@ -1,8 +1,8 @@
 """Origin releases a key share only when the credential's subject reaches the key, by Origin's own
 walk over its replica of the authority ledger.
 
-Every collection's content is keyed under its own collection key (`ck:<collection>`, John,
-2026-10-31). Its share is released to a subject whose walk reaches that collection for `read`
+Every collection's content is keyed under its own collection key (`ck:<collection>`).
+Its share is released to a subject whose walk reaches that collection for `read`
 (grants walked up the origin chain, deny nearer first, each edge's `propagate` mask attenuating),
 or reaches an artifact created in it. A principal's master key is released to that principal alone:
 reach to a collection under it opens that collection's key, never the master, and never a sibling's.
@@ -193,7 +193,7 @@ def test_a_background_delegation_is_minted_for_a_collection_key_it_knows(custody
 
 def test_a_deny_through_a_conducting_link_refuses_a_key_the_creation_parent_would_open(
         custody_client, world):
-    """The one deny rule (B-4971, as Mantle's diamond resolver has it): a deny reaches down every
+    """The one deny rule (as Mantle's diamond resolver has it): a deny reaches down every
     edge that conducts its action, a link as well as a creation edge, and beats every allow. Erin
     reads `W`, the creation parent of `C`, and is denied `read` on `L`, which links to `C` with an
     edge that conducts it. `C`'s key does not open for her; `C3`, which `L` does not reach, does."""

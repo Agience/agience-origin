@@ -1,6 +1,6 @@
 """Review 10's Origin cases (2026-11-02).
 
-Ember under custody (John): Origin takes Ember's narrowed delegation as an acting credential for
+Ember under custody: Origin takes Ember's narrowed delegation as an acting credential for
 its scoped acts only, and never to release a content key.
   ember:memory  the root and creation grant of the person's own memory collection, a creation edge
                 from it to a member made in the same batch, that member's creation grant, the
@@ -60,7 +60,7 @@ def _later(days):
 # -- token exchange: ember:share is opt-in --------------------------------------------------------
 
 def test_ember_share_is_never_issued(custody_client, monkeypatch):
-    """Review 10 issued `ember:share` when asked. John removed Ember's share (2026-11-02):
+    """Review 10 issued `ember:share` when asked. Ember has no share:
     sharing happens only in the person's own session, so no exchange issues it."""
     c = custody_client
     _a, tok = af.person("Ada")
@@ -132,7 +132,7 @@ def _a_member(c, ada, tok):
 
 
 def test_ember_shares_nothing_at_all(custody_client, monkeypatch):
-    """John, 2026-11-02 (review 11): Ember's share is removed. Sharing is the person's own act,
+    """Ember's share is removed. Sharing is the person's own act,
     in their own session; an Ember delegation makes no grant, whatever it is asked."""
     c = custody_client
     ada, tok = af.person("Ada")

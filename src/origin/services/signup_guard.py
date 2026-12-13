@@ -1,4 +1,4 @@
-"""What stands between a sign-up form and a mail Origin sends (FR-027, John 2026-11-14).
+"""What stands between a sign-up form and a mail Origin sends (FR-027).
 
 A bot that registers someone else's address, or a malformed one, makes Origin mail it: the address's
 owner receives mail they never asked for, and a malformed address bounces back to us. Origin mails

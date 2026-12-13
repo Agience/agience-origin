@@ -1,6 +1,6 @@
 """Review 29 at Origin.
 
-M1 (John, 2026-11-08: refuse after any removal). Removing a creation edge could make an Admin who
+M1 (refuse after any removal). Removing a creation edge could make an Admin who
 could not read the removed part a full reader-Admin of the root, and the root's master key keys
 that part's legacy content. Now once any node under a root has gone, Origin releases the root's
 master key to its own principal alone, and grants no job over it, until the operator confirms on

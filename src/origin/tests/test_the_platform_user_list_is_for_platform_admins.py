@@ -2,7 +2,7 @@
 admin, decided by Origin's own replica.
 
 Origin already knows every sign-up, so the platform's user list reads its person records rather
-than a card in Mantle (John, 2026-11-02). Who may list them is unchanged from Mantle's rule
+than a card in Mantle. Who may list them is unchanged from Mantle's rule
 (`dependencies.is_platform_admin`): a person holding an active allow grant carrying Admin on the
 platform's Authorities collection, or the operator while no one does yet (someone has to appoint
 the first admin). Origin decides it from its own replica, never from Mantle's say-so:
