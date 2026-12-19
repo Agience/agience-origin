@@ -66,6 +66,8 @@ PUBLIC = {
     "(cookie, custom header, the web app's Origin), never on a bearer (review 23)",
     ("POST", "/auth/me/authority/mantle-token"): "the token for Mantle, issued in the person's Origin "
     "session (cookie, custom header, the web app's Origin), never on a bearer (review 23)",
+    ("POST", "/auth/me/authority/person-token"): "the person's own token issued again in their "
+    "Origin session (cookie, custom header, the web app's Origin), never on a bearer",
     ("POST", "/auth/me/authority/grant-proof"): "a proof for one grant change, issued in the "
     "person's Origin session (cookie, custom header, the web app's Origin), never on a bearer",
     ("POST", "/auth/me/authority/entries"): "authenticated by the person's Origin session cookie, "
@@ -89,6 +91,9 @@ PUBLIC = {
     # FR-004: invites that name the person arrive in the app; the same Origin session as above.
     ("GET", "/auth/me/authority/invites/incoming"): "the live invites naming the person (their id or verified "
                                                     "address), listed in their Origin session",
+    ("POST", "/auth/me/authority/invites/claimed/names"): "the names of the people who claimed the "
+                                                          "caller's own invites, in the caller's "
+                                                          "Origin session",
     ("POST", "/auth/me/authority/invites/{invite_id}/record"): "the inviter lets the invitee read the "
                                                                "invite's artifact, in the inviter's "
                                                                "Origin session",
@@ -113,6 +118,7 @@ PUBLIC = {
     ("GET", "/verify-email"): _SHELL,
     ("GET", "/passkey"): _SHELL,
     ("GET", "/job-grant"): _SHELL,
+    ("GET", "/slip"): _SHELL,
     ("GET", "/key"): _SHELL,
     ("GET", "/approvals"): _SHELL,
     # Approvals: the page's calls answer only an Origin session from Origin's own page, with a form
@@ -130,6 +136,8 @@ PUBLIC = {
 
     ("GET", "/.well-known/agience"): _DISCOVERY,
     ("GET", "/.well-known/jwks.json"): _DISCOVERY + " — public keys, published on purpose",
+    ("GET", "/auth/passkey/keys/{person_id}"): "a person's passkey public keys, published on "
+        "purpose like a JWKS so a slip they signed is checked offline; public keys only",
     ("GET", "/.well-known/oauth-authorization-server"): _DISCOVERY,
     ("GET", "/.well-known/openid-configuration"): _DISCOVERY,
     ("GET", "/.well-known/security.txt"): _DISCOVERY + " (RFC 9116)",

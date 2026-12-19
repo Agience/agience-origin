@@ -779,9 +779,10 @@ def email_verification_required(email: Optional[str]) -> bool:
     return not (email_l in allowlist or domain in allowlist)
 
 
-#: The hosts a LISTED redirect URI may name and have its port left out of the comparison
-#: (RFC 8252 §7.3): the IP literals, and `localhost`. Exact spelling, as written in the list.
-_LOOPBACK_REDIRECT_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+#: The hosts a LISTED redirect URI may name and have its port left out of the comparison: the
+#: loopback IP literals alone (RFC 8252 §7.3). The name `localhost` is compared whole, port
+#: included, as §8.3 advises against it: a name can resolve off the machine. Exact spelling.
+_LOOPBACK_REDIRECT_HOSTS = frozenset({"127.0.0.1", "::1"})
 
 
 def _loopback(host: str) -> bool:
@@ -842,12 +843,27 @@ def _never_narrowed_origins() -> set:
             _origin_of(getattr(config, "MANTLE_URI", "") or ""), ""}
 
 
-def facet_narrowing(redirect_uri: str):
-    """How a first-party sign-in delivered to `redirect_uri` is answered (review 12): `None` (the
-    full token) for the web app (`APP_URI`) and Origin's own pages (`ORIGIN_URI`); the audience
-    for a facet Origin lists (`NARROW_FACETS`); and `False`, no token at all, for anywhere else.
-    Listing a URI in `CLIENT_REDIRECT_URIS` says a code may be delivered there, not who the token
-    is for: a redirect URL never makes itself an audience, and never a full-token one."""
+def client_audience(client_id: str) -> Optional[str]:
+    """The audience a native client's sign-in is narrowed to (`NARROW_CLIENTS`), when the operator
+    maps the client to one that is a narrow audience (`narrow_audiences`); else None. A malformed
+    `NARROW_CLIENTS` maps no client."""
+    if getattr(config, "NARROW_CLIENTS_MALFORMED", False):
+        return None
+    mapping = getattr(config, "NARROW_CLIENTS", None) or {}
+    audience = mapping.get(client_id) if isinstance(mapping, dict) and client_id else None
+    return audience if audience and audience in narrow_audiences() else None
+
+
+def facet_narrowing(redirect_uri: str, client_id: str = ""):
+    """How a first-party sign-in delivered to `redirect_uri` is answered (review 12): the audience
+    the operator maps a native client to (`client_audience`), wherever its code is delivered;
+    `None` (the full token) for the web app (`APP_URI`) and Origin's own pages (`ORIGIN_URI`); the
+    audience for a facet Origin lists (`NARROW_FACETS`); and `False`, no token at all, for anywhere
+    else. Listing a URI in `CLIENT_REDIRECT_URIS` says a code may be delivered there, not who the
+    token is for: a redirect URL never makes itself an audience, and never a full-token one."""
+    mapped = client_audience(client_id)
+    if mapped:
+        return mapped
     origin = _origin_of(redirect_uri or "")
     if not origin:
         return False
@@ -1006,7 +1022,8 @@ def redirect_uri_matches_registered(requested: str, registered, *,
     allow any port to be specified at the time of the request for loopback IP redirect URIs, to
     accommodate clients that obtain an available ephemeral port from the operating system at the
     time of the request." The relaxation applies only when the LISTED entry is itself an http
-    loopback URI (`127.0.0.1`, `[::1]` or `localhost`); nothing adds loopback to a list that does
+    loopback IP URI (`127.0.0.1` or `[::1]`), and never to the name `localhost`, which is compared
+    whole like any other host (§8.3); nothing adds loopback to a list that does
     not name it. Scheme, host, path, query and fragment are still compared exactly, and userinfo
     must be absent on both sides. A port on the loopback interface is reachable only from the
     machine already running the client, so "any port" widens where a code can go by nothing; the

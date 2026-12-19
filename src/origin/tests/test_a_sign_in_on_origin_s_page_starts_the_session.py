@@ -165,3 +165,28 @@ def test_confirming_without_the_nonce_starts_no_session(c):
     r = _confirm(c, token, "", ORIGIN_PAGE)
     assert r.status_code == 200 and "access_token" not in r.json(), r.text
     assert not _session_cookie(r)
+
+
+def _person_token(c, **body):
+    return c.post("/auth/me/authority/person-token", json=body,
+                  headers={"Origin": "http://app.test", "X-Origin-Session": "1"})
+
+
+def test_the_web_app_renews_the_person_s_own_token_in_their_session_and_never_another_s(c):
+    """The web app holds the person's own 4-hour token and no refresh token, so it renews
+    that token in the person's Origin session, which lasts hours unused and days in all. Two tabs
+    renewing at once each get a token; nothing rotates, so neither signs the other out."""
+    from jose import jwt as _jwt
+
+    assert _register(c, "carol", APP_PAGE).status_code == 200
+    c.cookies.clear()
+    assert _login(c, "carol", ORIGIN_PAGE).status_code == 200
+    first, second = _person_token(c), _person_token(c)
+    assert first.status_code == 200 and second.status_code == 200, (first.text, second.text)
+    claims = [_jwt.get_unverified_claims(r.json()["access_token"]) for r in (first, second)]
+    assert claims[0]["sub"] == claims[1]["sub"] and claims[0]["aud"] == claims[1]["aud"]
+    assert first.json()["expires_in"] > 3600, "the renewed token lives less than the sign-in's"
+    assert _person_token(c, expect_sub=claims[0]["sub"]).status_code == 200
+    assert _person_token(c, expect_sub="someone-else").status_code == 409
+    c.cookies.clear()
+    assert _person_token(c).status_code == 401, "a token was issued with no Origin session"

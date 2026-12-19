@@ -14,6 +14,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Optional
 
+from cryptography.hazmat.primitives import serialization
 from sqlalchemy.orm import Session
 from webauthn import (
     generate_authentication_options,
@@ -22,6 +23,8 @@ from webauthn import (
     verify_registration_response,
 )
 from webauthn.helpers import (
+    decode_credential_public_key,
+    decoded_public_key_to_cryptography,
     parse_authentication_credential_json,
     parse_registration_credential_json,
 )
@@ -444,6 +447,19 @@ def list_credentials(db: Session, user_id: str) -> list[dict]:
         }
         for c in creds
     ]
+
+
+def public_keys(db: Session, person_id: str) -> dict:
+    """The person's passkey public keys, published so anyone can check what the person signed
+    with one (a permission slip, `mantle.slip`) offline: the relying party the assertions name
+    and, per credential, its id and its key as SPKI PEM. Public keys only; nothing here signs."""
+    keys = []
+    for c in db_passkeys.list_for_person(db, person_id):
+        key = decoded_public_key_to_cryptography(decode_credential_public_key(bytes(c.public_key)))
+        pem = key.public_bytes(serialization.Encoding.PEM,
+                               serialization.PublicFormat.SubjectPublicKeyInfo).decode("ascii")
+        keys.append({"credential_id": c.id, "public_key_pem": pem})
+    return {"rp_id": _get_rp_id(), "keys": keys}
 
 
 def delete_credential(db: Session, user_id: str, credential_id: str) -> bool:

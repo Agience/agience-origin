@@ -67,21 +67,21 @@ def _operator(db) -> str:
 
 
 def _count(db) -> str:
-    from origin.models.authority_ledger import AuthorityEdge, AuthorityGrant, AuthorityRoot
+    from origin.services import replica_store as rs
 
-    return (f"grants={db.query(AuthorityGrant).count()} roots={db.query(AuthorityRoot).count()} "
-            f"edges={db.query(AuthorityEdge).count()}")
+    return (f"grants={rs.count(db, rs.GRANTS)} roots={rs.count(db, rs.ROOTS)} "
+            f"edges={rs.count(db, rs.EDGES)}")
 
 
 def _an_owner(db):
     """(person, resource) for the first grant whose grantee the replica lets share or administer
     that resource and whose account is active; None when there is none."""
     from origin.db import persons as db_persons
-    from origin.models.authority_ledger import AuthorityGrant
     from origin.services import authority_ledger
+    from origin.services import replica_store as rs
 
     reach = authority_ledger.reach(db)
-    for g in db.query(AuthorityGrant).filter(AuthorityGrant.grantee_type == "user").order_by(AuthorityGrant.seq):
+    for g in rs.find(db, rs.GRANTS, grantee_type="user", order_by="seq"):
         if not {"share", "admin"} & set(g.actions.split(",")):
             continue
         try:

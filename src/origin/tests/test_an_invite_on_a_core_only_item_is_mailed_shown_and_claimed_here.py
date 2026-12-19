@@ -214,3 +214,31 @@ def test_kept_actions_keeps_known_names_in_one_order():
     assert core_invites.kept_actions([]) is None and core_invites.kept_actions(None) is None
     with pytest.raises(ValueError):
         core_invites.kept_actions("read")
+
+
+def _names(c, ids):
+    return c.post("/auth/me/authority/invites/claimed/names", json={"ids": ids}, headers=_hdr())
+
+
+def test_the_inviter_learns_the_name_of_whoever_claimed_their_invite(custody_client, world, mailed, mantle):
+    # The share dialog names a member who joined by an invite; Mantle holds no name for them.
+    c = custody_client
+    assert _mail(c, world).status_code == 200
+    dan, _ = af.person("Dan", email=DAN)
+    _session(c, dan)
+    assert _names(c, [dan]).json() == {"names": {}}          # not claimed yet
+    assert c.post("/auth/me/authority/invites/ci-1/accept", json={}, headers=_hdr()).status_code == 200
+    carol = world["carol"][0]
+    _session(c, world["alice"][0])
+    r = _names(c, [dan, carol, "nobody"])
+    assert r.status_code == 200, r.text
+    assert r.json() == {"names": {dan: "Dan"}}               # carol accepted nothing from alice
+    _session(c, carol)
+    assert _names(c, [dan]).json() == {"names": {}}          # dan accepted nothing from carol
+
+
+def test_names_asks_after_a_list_of_ids_only(custody_client, world):
+    c = custody_client
+    _session(c, world["alice"][0])
+    assert _names(c, "dan").status_code == 400
+    assert _names(c, ["x"] * 201).status_code == 400

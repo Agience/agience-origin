@@ -2694,11 +2694,23 @@ _TOKEN_EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange"
 _ACCESS_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token"
 
 
-def _narrow_response(person_id: str, audience: str, scopes: list) -> JSONResponse:
+def _narrow_response(person_id: str, audience: str, scopes: list, *,
+                     refresh_for: Optional[str] = None, db: Optional[Session] = None,
+                     refresh: Optional[str] = None) -> JSONResponse:
+    """A delegation narrowed to `audience`. With `refresh_for`, a native client's narrowing
+    (`auth_service.client_audience`), it comes with a refresh token of a new family bound to that
+    client and audience (`refresh`, when given, is the next one of a family already rotated)."""
     token = origin_auth_service.issue_narrow_delegation(person_id, audience, scopes)
-    return JSONResponse(content={
-        "access_token": token, "issued_token_type": _ACCESS_TOKEN_TYPE, "token_type": "bearer",
-        "expires_in": origin_auth_service.NARROW_TTL_SECONDS, "scope": " ".join(scopes)})
+    content = {"access_token": token, "issued_token_type": _ACCESS_TOKEN_TYPE,
+               "token_type": "bearer", "expires_in": origin_auth_service.NARROW_TTL_SECONDS,
+               "scope": " ".join(scopes)}
+    if refresh is None and refresh_for and db is not None:
+        refresh = _refresh_tokens.issue(db, {
+            "iss": config.AUTHORITY_ISSUER, "sub": str(person_id), "aud": refresh_for,
+            "client_id": refresh_for, "narrow_aud": audience})
+    if refresh:
+        content["refresh_token"] = refresh
+    return JSONResponse(content=content)
 
 
 _EMBER, _EMBER_TO = "ember", "mantle"
@@ -2903,15 +2915,20 @@ async def _grant_authorization_code(
     # (`APP_URI`), Origin's own pages or such a facet, it gets no token at all (review 12): a
     # redirect URL never picks the audience.
     if _is_first_party_client(issuing_client_id):
-        persona = origin_auth_service.facet_narrowing(auth_data.get("redirect_uri") or "")
+        persona = origin_auth_service.facet_narrowing(auth_data.get("redirect_uri") or "",
+                                                      issuing_client_id)
         if persona is False:
             raise HTTPException(status_code=400, detail="this facet is not one Origin narrows a "
                                 "sign-in to (NARROW_FACETS)")
         if persona:
             background_tasks.add_task(person_service.record_person_event, user_data,
                                       "auth_grant")
+            # A native client's narrowing (`NARROW_CLIENTS`) keeps its sign-in with a refresh
+            # token bound to that client and audience; a facet's (a browser page) gets none.
+            native = origin_auth_service.client_audience(issuing_client_id) == persona
             return _narrow_response(str(user.id), persona,
-                                    origin_auth_service.narrow_audiences()[persona])
+                                    origin_auth_service.narrow_audiences()[persona],
+                                    refresh_for=issuing_client_id if native else None, db=db)
 
     access_token = create_jwt_token(user_data)
     refresh_token = _refresh_tokens.issue(db, user_data)
@@ -2974,6 +2991,26 @@ async def _grant_refresh_token(*, background_tasks: BackgroundTasks, refresh_tok
         if holder is not None:
             refuse_if_deactivated(holder)
             refuse_if_not_admitted(holder)
+
+    # A native client's narrowed sign-in (`narrow_aud`) refreshes into the same narrowing, and only
+    # while the operator still maps that client to that audience: unmapping it ends the sign-in.
+    narrow_aud = payload.get("narrow_aud")
+    if narrow_aud:
+        if (origin_auth_service.client_audience(str(payload.get("client_id") or "")) != narrow_aud
+                or not _is_first_party_client(str(payload.get("client_id") or ""))):
+            raise HTTPException(status_code=400, detail="Invalid refresh token")
+        if db is None:
+            raise HTTPException(status_code=500, detail="the refresh grant needs the database")
+        try:
+            next_refresh = _refresh_tokens.rotate(db, refresh_token, payload, user_data,
+                                                  client_id=client_id)
+        except _refresh_tokens.RefreshRefused as exc:
+            logger.warning("refresh grant refused: %s", exc)
+            raise HTTPException(status_code=400, detail="Invalid refresh token")
+        background_tasks.add_task(person_service.record_person_event, user_data, "refresh_grant")
+        return _narrow_response(str(payload["sub"]), narrow_aud,
+                                origin_auth_service.narrow_audiences()[narrow_aud],
+                                refresh=next_refresh)
 
     # Re-derived from current platform state rather than replayed from what the refresh token was
     # minted with. Refresh tokens live 30 days: copying `roles` through would let a demoted operator
@@ -4478,6 +4515,28 @@ async def sign_out_everywhere(auth: AuthContext = Depends(get_auth), db: Session
     return {"signed_out": True, "revoked": n, "job_grants_revoked": jobs}
 
 
+@auth_router.get("/me/sign-ins")
+async def my_sign_ins(auth: AuthContext = Depends(get_auth), db: Session = Depends(get_db)):
+    """The caller's sign-ins that can still refresh: each one's client, the audience it is
+    narrowed to (mantle-login's, Mantle's home routes), when it began and was last refreshed."""
+    from origin.services.sign_ins import live_sign_ins
+
+    return {"sign_ins": live_sign_ins(db, _interactive(auth))}
+
+
+@auth_router.delete("/me/sign-ins/{sign_in_id}")
+async def end_my_sign_in(sign_in_id: str, auth: AuthContext = Depends(get_auth),
+                         db: Session = Depends(get_db)):
+    """End one of the caller's sign-ins: its next refresh fails, and with it whatever dials on it
+    (a home node's lane on mantle-login's sign-in)."""
+    from origin.services.sign_ins import end_sign_in
+
+    if not end_sign_in(db, _interactive(auth), sign_in_id):
+        raise HTTPException(status_code=404, detail="no live sign-in of yours has that id")
+    db.commit()
+    return {"ended": sign_in_id}
+
+
 # -- the person's own job grants, at Origin's own page (review 9, H2) -----------------------------
 
 @auth_router.get("/me/job-grants")
@@ -4520,8 +4579,8 @@ async def make_my_job_grant(request: Request, body: dict = Body(...),
                                          reach=reach, actions=actions)
     except _ledger.EntryRefused as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc))
-    row = db.query(__import__("origin.models.authority_ledger", fromlist=["x"])
-                   .AuthorityJobGrant).filter_by(seq=receipt.get("seq")).first()
+    from origin.services import replica_store as rs
+    row = rs.first(db, rs.JOB_GRANTS, seq=receipt.get("seq"))
     return {"grant_id": row.grant_id if row else None, "receipt": receipt}
 
 

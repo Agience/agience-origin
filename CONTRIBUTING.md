@@ -1,5 +1,15 @@
 # Contributing to Agience Origin
 
+## Build and test
+
+No keys or services are needed. [CLAUDE.md](CLAUDE.md) is the brief for a contributor's agent, with
+where the design lives.
+
+```bash
+pip install -e '.[test]'
+python -m pytest -q -n 4 src/origin/tests --ignore=src/origin/tests/test_auth_concurrency.py
+```
+
 ## Contributing
 
 Fork, branch from `main`, sign off every commit (`git commit -s`) to certify the

@@ -371,10 +371,10 @@ def _live_grant_row(db: Session, grant_id: Optional[str], *, job: Optional[str] 
     """The job grant `grant_id`, if it is live, names `job` (the delegation's own), and its
     grantor still holds what it was granted under; None otherwise (and for a delegation minted
     under the console's retired standing authority, which names none)."""
-    from origin.models.authority_ledger import AuthorityJobGrant
+    from origin.services import replica_store as rs
     from origin.services.authority_ledger import grant_still_held, parse_time
 
-    row = db.get(AuthorityJobGrant, grant_id) if grant_id else None
+    row = rs.get(db, rs.JOB_GRANTS, grant_id) if grant_id else None
     if row is None or row.state != "active" or (job is not None and row.job != job):
         return None
     try:

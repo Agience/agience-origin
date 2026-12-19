@@ -95,18 +95,10 @@ NARROWED_ROUTES = frozenset({("GET", "/auth/userinfo")})
 
 
 def _is_narrowed(payload: dict) -> bool:
-    """A narrowed delegation, by Origin's own claim (`narrowed`, set by `issue_narrow_delegation`),
-    or by its shape for one issued before the claim: a delegation whose audience is its actor and a
-    narrow audience. The claim decides even when no narrow audience is configured."""
-    if payload.get("principal_type") != "delegation":
-        return False
-    if payload.get("narrowed") is True:
-        return True
-    aud, act = payload.get("aud"), (payload.get("act") or {}).get("sub")
-    if not isinstance(aud, str) or aud != act:
-        return False
-    from origin.services.auth_service import narrow_audiences
-    return aud in narrow_audiences()
+    """A narrowed delegation, by Origin's own claim (`narrowed`, set by `issue_narrow_delegation`):
+    a delegation's shape names no narrowing, so one addressed to a service that is also a narrow
+    audience (Mantle) is still no narrowed one."""
+    return payload.get("principal_type") == "delegation" and payload.get("narrowed") is True
 
 
 def resolve_auth(token: str, db: Session, request: Optional[Request] = None) -> AuthContext:

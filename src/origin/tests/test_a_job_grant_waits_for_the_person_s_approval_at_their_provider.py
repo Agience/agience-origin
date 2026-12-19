@@ -6,6 +6,10 @@ there, a job grant (what a timer is armed on) waits for the person's approval on
   the step-up's proof;
 * a denial or a time-out leaves it not made;
 * asks past the person's cap are refused.
+
+Each holds for a background job's grant and for a workflow's Run now (a one-shot `lumen.run.`
+grant naming its reach): Run now runs only once the person approves, and its grant then yields
+one delegation to Crystal and never a second.
 """
 from __future__ import annotations
 
@@ -62,9 +66,20 @@ def _person(c, name="alice"):
     return who
 
 
-def _body():
-    return json.dumps({"job": "platform.reindex",
+RUN = "lumen.run.wf-1.n1"
+
+
+def _body(job="platform.reindex"):
+    if job == RUN:
+        return json.dumps({"job": RUN, "reach": ["wf-1", "op-1"],
+                           "expires_at": (datetime.now(timezone.utc)
+                                          + timedelta(minutes=10)).isoformat()}).encode()
+    return json.dumps({"job": job,
                        "expires_at": (datetime.now(timezone.utc) + timedelta(days=7)).isoformat()}).encode()
+
+
+#: A background job's grant, and a workflow's Run now.
+JOBS = pytest.mark.parametrize("job", ["platform.reindex", RUN])
 
 
 def _ask(c, who, raw):
@@ -88,13 +103,14 @@ def _held(fake):
     return list(fake.requests.values())[-1]
 
 
-def test_the_job_grant_is_made_only_after_the_person_approves(custody_client, issuer):
+@JOBS
+def test_the_job_grant_is_made_only_after_the_person_approves(custody_client, issuer, job):
     from origin.db.session import SessionLocal
     from origin.models.person_step_up import PersonStepUp
 
     c = custody_client
     alice = _person(c)
-    raw = _body()
+    raw = _body(job)
     # The session alone no longer makes it: the provider takes approvals for this person.
     assert _grant(c, alice, raw).status_code == 403
     opts = _ask(c, alice, raw)
@@ -116,12 +132,21 @@ def test_the_job_grant_is_made_only_after_the_person_approves(custody_client, is
         assert row.spent_time is not None
     # The ticket is spent: it makes nothing a second time.
     assert _grant(c, alice, raw, opts.json()["ticket"]).status_code == 403
+    if job == RUN:
+        # The approved Run now runs once: one delegation to Crystal, and never another.
+        from origin.tests.test_a_timer_runs_on_its_job_grant import _ask as delegate
+        gid = made.json()["grant_id"]
+        first = delegate(c, alice[0], job=RUN, grant=gid, audience="crystal")
+        assert first.status_code == 200, first.text
+        again = delegate(c, alice[0], job=RUN, grant=gid, audience="crystal")
+        assert again.status_code == 403 and "its one run" in again.text
 
 
-def test_a_denial_leaves_it_not_made(custody_client, issuer):
+@JOBS
+def test_a_denial_leaves_it_not_made(custody_client, issuer, job):
     c = custody_client
     alice = _person(c)
-    raw = _body()
+    raw = _body(job)
     ticket = _ask(c, alice, raw).json()["ticket"]
     issuer.deny(_held(issuer).auth_req_id)
     r = _grant(c, alice, raw, ticket)
@@ -129,10 +154,11 @@ def test_a_denial_leaves_it_not_made(custody_client, issuer):
     assert _mine(c, alice) == []
 
 
-def test_a_time_out_leaves_it_not_made(custody_client, issuer):
+@JOBS
+def test_a_time_out_leaves_it_not_made(custody_client, issuer, job):
     c = custody_client
     alice = _person(c)
-    raw = _body()
+    raw = _body(job)
     ticket = _ask(c, alice, raw).json()["ticket"]
     issuer.clock.now += 121
     r = _grant(c, alice, raw, ticket)

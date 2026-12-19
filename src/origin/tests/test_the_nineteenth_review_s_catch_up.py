@@ -18,6 +18,8 @@ from origin.tests.test_origin_co_signs_only_changes_the_actor_may_make import ( 
 
 pytest.importorskip("mantle", reason="a cross-repository case: it reads Mantle's own code, which the sovereign CI's workspace has and a lone checkout of Origin does not")
 
+from mantle.db import reach_journal  # noqa: E402
+
 custody_client = _shares.custody_client
 
 
@@ -91,8 +93,7 @@ def test_a_link_mantle_removed_after_the_cursor_stays_removed(
     monkeypatch.setattr(ml, "MANTLE_APPLIES", frozenset({"origin_page", "operator"}))
     monkeypatch.setattr(ml, "catch_up_skipped", lambda *a, **k: 0)
     ml.apply_remote(mantle_store, _RealFeed())
-    cursor = mantle_store.graph.db.read().execute(
-        "SELECT seq FROM authority_receipt WHERE subject = 'ledger:applied'").fetchone()[0]
+    cursor = reach_journal.cursor(mantle_store.graph.db.read(), ml._APPLIED)[0]
     assert not _edge(mantle_store, "C", "C2")
 
     # Mantle removes the link on Alice's own token (its own submission) and in its store.
@@ -125,8 +126,7 @@ def _older_mantle_pass(store, monkeypatch):
         m.setattr(ml, "MANTLE_APPLIES", frozenset({"origin_page", "operator"}))
         m.setattr(ml, "catch_up_skipped", lambda *a, **k: 0)
         ml.apply_remote(store, _RealFeed())
-    return store.graph.db.read().execute(
-        "SELECT seq FROM authority_receipt WHERE subject = 'ledger:applied'").fetchone()[0]
+    return reach_journal.cursor(store.graph.db.read(), ml._APPLIED)[0]
 
 
 def test_a_grant_mantle_retired_after_the_cursor_stays_retired(custody_client, world,
@@ -185,8 +185,7 @@ def test_a_store_an_earlier_catch_up_marked_is_redone(custody_client, world, man
     assert ml._CATCHUP == "ledger:catchup-review19"
     with mantle_store.graph.db.write() as cur:
         for old in ("ledger:catchup-review17", "ledger:catchup-review18"):
-            cur.execute("INSERT OR REPLACE INTO authority_receipt(subject, kind, seq, entry_hash) "
-                        "VALUES(?, 'catchup', 1, NULL)", (old,))
+            reach_journal.put_cursor(cur, old, 1)
     c, alice_id = custody_client, world["alice"][0]
     af.ok(af.session_submit(c, alice_id, af.grant("g-cu", world["carol"][0], "W", ["update"])))
     _older_mantle_pass(mantle_store, monkeypatch)
@@ -210,6 +209,4 @@ def test_a_failing_catch_up_never_stalls_the_feed(custody_client, world, mantle_
     assert la.get_grant_by_id(mantle_store, "g-new") is not None          # the feed went on
     assert any("ALARM" in r.getMessage() and "catch-up" in r.getMessage()
                for r in caplog.records)
-    row = mantle_store.graph.db.read().execute(
-        "SELECT seq FROM authority_receipt WHERE subject = ?", (ml._CATCHUP,)).fetchone()
-    assert row is None                                                    # still undone
+    assert reach_journal.cursor(mantle_store.graph.db.read(), ml._CATCHUP) is None                                                    # still undone

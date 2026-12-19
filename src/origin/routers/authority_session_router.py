@@ -16,6 +16,7 @@ ledger rules as any of the person's, appended as theirs (`authority_ledger.sessi
     POST /auth/me/authority/claim            {token}
     POST /auth/me/authority/narrow           {audience, scope?}  -> a delegation narrowed to it
     POST /auth/me/authority/mantle-token     -> the person's token addressed to Mantle
+    POST /auth/me/authority/person-token     -> the person's own token, renewed
     POST /auth/me/authority/new-accounts-receive/backfill   {expires?}
          -> {collection, grants[], request, page}: the dry run, filed for approval
     POST /auth/me/authority/new-accounts-receive/backfill/{req}/run  -> {granted, held, refused[]}
@@ -158,6 +159,41 @@ def mantle_token(request: Request, body: dict = Body(default={}),
             "expires_in": auth_service.MANTLE_TOKEN_TTL_SECONDS}
 
 
+@authority_session_router.post("/person-token")
+def person_token(request: Request, body: dict = Body(default={}),
+                 db: Session = Depends(get_db)):
+    """The signed-in person's own token, as their sign-in gave it to the web app, issued again in
+    their Origin session: the web app renews the token it holds here before it expires, and on a
+    401, so a person stays signed in while the session lasts (`origin_session`: hours unused, days
+    in all) and the browser holds no refresh token. Two tabs renewing at once each get one; nothing
+    rotates.
+
+    `expect_sub` names the person the web app has signed in, as for `mantle-token`: a session for
+    another person answers 409 and issues nothing."""
+    from origin import config
+    from origin.db import persons as db_persons
+    from origin.routers.auth_router import _compute_roles
+    from origin.services.auth_service import (access_token_expires_in_seconds, create_jwt_token,
+                                              person_token_claims, refuse_if_deactivated,
+                                              refuse_if_not_admitted)
+
+    person_id = _person(request, db)
+    expected = (body or {}).get("expect_sub") if isinstance(body, dict) else None
+    if expected is not None and str(expected) != str(person_id):
+        raise HTTPException(status_code=409, detail="this browser's Origin session is another "
+                            "person's: sign in again")
+    person = db_persons.get_by_id(db, person_id)
+    if person is None:
+        raise HTTPException(status_code=401, detail="Invalid subject")
+    refuse_if_deactivated(person)
+    refuse_if_not_admitted(person)
+    claims = person_token_claims(
+        person, client_id=getattr(config, "PLATFORM_CLIENT_ID", "") or "agience-client",
+        roles=_compute_roles(str(person.id)))
+    return {"access_token": create_jwt_token(claims), "token_type": "bearer",
+            "expires_in": access_token_expires_in_seconds()}
+
+
 @authority_session_router.post("/grant-proof")
 def grant_proof(request: Request, body: dict = Body(default={}), db: Session = Depends(get_db)):
     """The signed-in person's proof for one grant change Mantle prepared (`POST /grants/prepare`):
@@ -231,10 +267,10 @@ def _listed(db: Session, g, admin: bool = False) -> dict:
         # By display name, else verified address, as an invite names its sender.
         v["grantee_name"] = _inviter(db, g.grantee_id)
     if g.grantee_type == "invite":
-        from origin.models.authority_ledger import AuthorityGrant, InviteAddress
+        from origin.models.authority_ledger import InviteAddress
+        from origin.services import replica_store as rs
         v["max_claims"] = g.max_claims
-        v["claims"] = (db.query(AuthorityGrant)
-                       .filter(AuthorityGrant.claimed_from == g.grant_id).count())
+        v["claims"] = rs.count(db, rs.GRANTS, claimed_from=g.grant_id)
         # Whom a pending email invite went to, and when: only while it is pending.
         waiting = admin and invite_settle.pending(g, v["claims"])
         sent = db.get(InviteAddress, g.grant_id) if waiting else None
@@ -261,8 +297,8 @@ def _actions(value) -> list:
 
 
 def _held(db: Session, grant_id: str):
-    from origin.models.authority_ledger import AuthorityGrant
-    row = db.get(AuthorityGrant, grant_id)
+    from origin.services import replica_store as rs
+    row = rs.get(db, rs.GRANTS, grant_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Origin holds no grant with this id")
     return row
@@ -291,8 +327,8 @@ def _preview_of(db: Session, resource_id: str) -> dict:
     import hashlib
     import json as _json
 
-    from origin.models.authority_ledger import AuthorityGrant
     from origin.services import authority_ledger
+    from origin.services import replica_store as rs
     rc = authority_ledger.reach(db)
     parents, cur, seen = [], resource_id, {resource_id}
     while True:
@@ -302,10 +338,8 @@ def _preview_of(db: Session, resource_id: str) -> dict:
         cur = str(p[0])
         seen.add(cur)
         parents.append(cur)
-    rows = (db.query(AuthorityGrant)
-            .filter(AuthorityGrant.resource_id.in_([resource_id, *parents]),
-                    AuthorityGrant.state == "active")
-            .order_by(AuthorityGrant.resource_id, AuthorityGrant.grant_id).all())
+    rows = rs.find(db, rs.GRANTS, among={"resource_id": [resource_id, *parents]}, state="active",
+                   order_by=("resource_id", "grant_id"))
     grantees = [{"resource_id": g.resource_id, "grantee_id": g.grantee_id,
                  "grantee_type": g.grantee_type, "effect": g.effect,
                  # Named only on the item itself: a grantee up the chain is reached through it,
@@ -314,9 +348,9 @@ def _preview_of(db: Session, resource_id: str) -> dict:
                     if g.grantee_type == "user" and g.resource_id == resource_id else {}),
                  "actions": [a for a in (g.actions or "").split(",") if a],
                  "target_kind": g.target_kind} for g in rows]
-    from origin.models.authority_ledger import AuthorityEdge
+    from origin.services import replica_store as rs
     me = _node_detail(db, resource_id)
-    me["members"] = db.query(AuthorityEdge).filter(AuthorityEdge.src == resource_id).count()
+    me["members"] = rs.count(db, rs.EDGES, src=resource_id)
     me["grantees"] = sum(1 for g in grantees if g["resource_id"] == resource_id)
     held = {"resource_id": resource_id, "resource_detail": me, "parents": parents,
             "parent_details": [_node_detail(db, n) for n in parents], "grantees": grantees}
@@ -330,10 +364,11 @@ def _node_detail(db: Session, node_id: str) -> dict:
     item names: who brought it into being (their display name at Origin) and when."""
     import uuid as _uuid
 
-    from origin.models.authority_ledger import AuthorityEntry, AuthorityNode
+    from origin.services import ledger_store
+    from origin.services import replica_store as rs
     from origin.models.person import Person
 
-    node = db.get(AuthorityNode, node_id)
+    node = rs.get(db, rs.NODES, node_id)
     creator, when = "", None
     if node is not None:
         try:
@@ -341,7 +376,7 @@ def _node_detail(db: Session, node_id: str) -> dict:
         except (ValueError, TypeError):
             who = None
         creator = (getattr(who, "name", "") or "") if who is not None else ""
-        entry = db.get(AuthorityEntry, node.seq) if node.seq else None
+        entry = ledger_store.entry(db, node.seq)
         if entry is not None and entry.created_time is not None:
             when = entry.created_time.isoformat()
     return {"id": node_id, "creator": creator or ("the platform" if node is not None
@@ -374,12 +409,12 @@ def preview(request: Request, body: dict = Body(...), db: Session = Depends(get_
 def list_grants(request: Request, resource_id: str, db: Session = Depends(get_db)):
     """Origin's own record of the grants on a resource, for a person who may share it: names for
     each person grantee, and a pending invite's address and sent time only for an admin."""
-    from origin.models.authority_ledger import AuthorityGrant
+    from origin.services import replica_store as rs
 
     person = _person(request, db)
     if not _may_share(db, person, resource_id):
         raise HTTPException(status_code=403, detail="you hold neither Share nor Admin on this")
-    rows = list(db.query(AuthorityGrant).filter(AuthorityGrant.resource_id == resource_id))
+    rows = rs.find(db, rs.GRANTS, resource_id=resource_id)
     invite_settle.forget_addresses(db, *[g.grant_id for g in rows if g.grantee_type == "invite"])
     admin = _may_admin(db, person, resource_id)
     return {"resource_id": resource_id, "grants": [_listed(db, g, admin) for g in rows]}
@@ -388,14 +423,12 @@ def list_grants(request: Request, resource_id: str, db: Session = Depends(get_db
 def _invite_by_token(db: Session, token):
     import hashlib
 
-    from origin.models.authority_ledger import AuthorityGrant
+    from origin.services import replica_store as rs
 
     if not isinstance(token, str) or not token:
         raise HTTPException(status_code=400, detail="body.token is the invite's token")
     digest = hashlib.sha256(token.encode()).hexdigest()
-    inv = (db.query(AuthorityGrant)
-           .filter(AuthorityGrant.grantee_type == "invite", AuthorityGrant.grantee_id == digest)
-           .first())
+    inv = rs.first(db, rs.GRANTS, grantee_type="invite", grantee_id=digest)
     if inv is None:
         raise HTTPException(status_code=404, detail="no invite for this token")
     return inv
@@ -516,11 +549,11 @@ async def mail_invite(invite_id: str, request: Request, body: dict = Body(...),
 
     from origin import config
     from origin.models.authority_ledger import InviteAddress
-    from origin.models.authority_ledger import AuthorityGrant
     from origin.services import authority_ledger, email_service
+    from origin.services import replica_store as rs
 
     person, owner, email = _invite_sender(request, db, body)
-    if db.get(AuthorityGrant, invite_id) is None:
+    if rs.get(db, rs.GRANTS, invite_id) is None:
         return await _mail_core_invite(invite_id, person, owner, email, body, db)
     inv = _live_invite(db, invite_id)
     if str(inv.created_by or "") != person:
@@ -612,8 +645,9 @@ def record_invite(invite_id: str, request: Request, body: dict = Body(...),
     address belongs to a verified account; the answer is the same either way, so it says nothing
     about who holds an account. The grant is read alone, and lapses with the invite."""
     from origin.db import persons as db_persons
-    from origin.models.authority_ledger import AuthorityGrant, InviteAddress
+    from origin.models.authority_ledger import InviteAddress
     from origin.services import authority_ledger
+    from origin.services import replica_store as rs
 
     person = _person(request, db)
     inv = _live_invite(db, invite_id)
@@ -627,7 +661,7 @@ def record_invite(invite_id: str, request: Request, body: dict = Body(...),
                             "try again shortly")
     if not _may_share(db, person, artifact_id):
         raise HTTPException(status_code=403, detail="you hold neither Share nor Admin on this")
-    held = db.get(AuthorityGrant, invite_settle.record_read_id(invite_id))
+    held = rs.get(db, rs.GRANTS, invite_settle.record_read_id(invite_id))
     if held is not None:
         if held.resource_id != artifact_id:
             raise HTTPException(status_code=409, detail="this invite is recorded already")
@@ -647,8 +681,8 @@ def record_invite(invite_id: str, request: Request, body: dict = Body(...),
 def invite_context(request: Request, body: dict = Body(...), db: Session = Depends(get_db)):
     """What an invite is, for the person opening its link: shown only in a session, and carrying
     nothing that claims it."""
-    from origin.models.authority_ledger import AuthorityGrant
     from origin.services import core_invites
+    from origin.services import replica_store as rs
     person = _person(request, db)
     token = body.get("token")
     core = core_invites.by_token(db, token) if isinstance(token, str) and token else None
@@ -660,10 +694,9 @@ def invite_context(request: Request, body: dict = Body(...), db: Session = Depen
     if state == "active":
         # A claimed invite stays active in the ledger; the page is told it is spent, and its
         # claimant that they accepted it, so neither is offered Accept again.
-        claims = db.query(AuthorityGrant).filter(AuthorityGrant.claimed_from == inv.grant_id)
-        if claims.filter(AuthorityGrant.grantee_id == str(person)).count():
+        if rs.count(db, rs.GRANTS, claimed_from=inv.grant_id, grantee_id=str(person)):
             state = "accepted"
-        elif not invite_settle.pending(inv, claims.count()):
+        elif not invite_settle.pending(inv, rs.count(db, rs.GRANTS, claimed_from=inv.grant_id)):
             state = "spent"
     return {"invite_id": v["grant_id"], "resource_id": v["resource_id"],
             "actions": v["actions"], "expires_at": v["expires_at"], "state": state,
@@ -710,8 +743,8 @@ def incoming_invites(request: Request, db: Session = Depends(get_db)):
     the app shows them in their Inbox with Accept and Decline, and no email is needed (FR-004).
     Each says who sent it and with which actions. Origin keeps no name for what is shared (the
     name is only in the mail), so none is given here."""
-    from origin.models.authority_ledger import AuthorityGrant
     from origin.services import authority_ledger
+    from origin.services import replica_store as rs
     from origin.services.authority_ledger import target_digest, unexpired
     person = _person(request, db)
     targets = [("user_id", target_digest("user_id", person))]
@@ -720,15 +753,13 @@ def incoming_invites(request: Request, db: Session = Depends(get_db)):
         targets.append(("email", target_digest("email", email)))
     out = []
     for kind, digest in targets:
-        rows = (db.query(AuthorityGrant)
-                .filter(AuthorityGrant.grantee_type == "invite", AuthorityGrant.state == "active",
-                        AuthorityGrant.effect == "allow", AuthorityGrant.target_kind == kind,
-                        AuthorityGrant.target_digest == digest).all())
+        rows = rs.find(db, rs.GRANTS, grantee_type="invite", state="active", effect="allow",
+                       target_kind=kind, target_digest=digest)
         for inv in rows:
             if not unexpired(inv.expires_at):
                 continue
-            if inv.max_claims is not None and (db.query(AuthorityGrant).filter(
-                    AuthorityGrant.claimed_from == inv.grant_id).count() >= inv.max_claims):
+            if inv.max_claims is not None and (
+                    rs.count(db, rs.GRANTS, claimed_from=inv.grant_id) >= inv.max_claims):
                 continue
             v = _grant_view(inv)
             out.append({"invite_id": inv.grant_id, "resource_id": inv.resource_id,
@@ -740,6 +771,34 @@ def incoming_invites(request: Request, db: Session = Depends(get_db)):
                     "resource_name": row.resource_name, "actions": [], "expires_at": None,
                     "from": _inviter(db, row.inviter)})
     return {"invites": out}
+
+
+#: The most people one names call asks after.
+NAMES_MAX = 200
+
+
+@authority_session_router.post("/invites/claimed/names")
+def claimed_names(request: Request, body: dict = Body(default={}), db: Session = Depends(get_db)):
+    """The names of the people among ``body.ids`` who claimed an invite the signed-in person made,
+    so the share dialog names a member who joined by an invite: their display name, else their
+    verified address, as an invite names its sender (`_inviter`). Anyone else is left out: Origin
+    names a person only to someone they accepted an invite from."""
+    from origin.models.authority_ledger import CoreInvite
+    from origin.services import replica_store as rs
+    person = _person(request, db)
+    ids = body.get("ids")
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        raise HTTPException(status_code=400, detail="body.ids is a list of person ids")
+    if len(ids) > NAMES_MAX:
+        raise HTTPException(status_code=400, detail=f"at most {NAMES_MAX} ids at once")
+    wanted = set(ids)
+    claimed = {r.claimed_by for r in db.query(CoreInvite).filter(
+        CoreInvite.inviter == person, CoreInvite.claimed_by.in_(wanted))}
+    sent = [g.grant_id for g in rs.find(db, rs.GRANTS, grantee_type="invite", created_by=person)]
+    claimed |= {g.grantee_id for g in rs.find(
+        db, rs.GRANTS, grantee_type="user", among={"grantee_id": wanted, "claimed_from": sent})}
+    names = {who: _inviter(db, who) for who in sorted(claimed)}
+    return {"names": {who: name for who, name in names.items() if name}}
 
 
 @authority_session_router.post("/invites/{invite_id}/accept")

@@ -903,6 +903,23 @@ def job_grant_page(back: str = "", job: str = "", revoke: str = "") -> Response:
     return out
 
 
+@app.get("/slip", include_in_schema=False)
+def slip_page(back: str = "", slip: str = "") -> Response:
+    """Where a person signs a permission slip (Mantle's `mantle.slip`) with their own passkey: the
+    app opens it with the slip's body (`slip`, base64url JSON) and `back`, the app's origin. The
+    page shows what the slip grants, asks the person's passkey for an assertion whose challenge is
+    the slip's digest, and posts the signed slip to `back` only, which must be the app or a facet
+    this authority serves. Nothing is stored here: the passkey is the signature, and anyone checks
+    it offline from the keys Origin publishes (`GET /auth/passkey/keys/{person_id}`)."""
+    if back.rstrip("/").lower() not in _app_origins() or not slip:
+        return Response(status_code=400, content="unknown app origin or no slip", media_type="text/plain")
+    out = _page("slip.html")
+    out.headers["Content-Security-Policy"] = PASSKEY_PAGE_CSP
+    out.headers["Cache-Control"] = "no-store"
+    out.headers["Referrer-Policy"] = "no-referrer"
+    return out
+
+
 @app.get("/approvals", include_in_schema=False)
 def approvals_page() -> Response:
     """The approvals page (`/notes/page/*`): the requests filed against what the viewer can see,

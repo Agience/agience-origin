@@ -26,6 +26,9 @@ PROD = {
     "platform": ["https://my.agience.ai/auth/callback", "https://origin.agience.ai/",
                  "https://origin.agience.ai/passkey"],
     "agience-client": ["https://origin.agience.ai/auth/reauth/complete"],
+    # mantle-login: a public native client, called back on the person's own machine at its one
+    # port. Claude Code is a registered, third-party client, never this one (B-9225).
+    "agience-cli": ["http://127.0.0.1:53134/callback"],
 }
 APP_CB = PROD["platform"][0]
 
@@ -51,7 +54,7 @@ def production(monkeypatch):
                         raising=False)
     monkeypatch.setattr(config, "CLIENT_REGISTRATION_REDIRECT_URIS", [], raising=False)
     monkeypatch.setattr(config, "PLATFORM_CLIENT_ID", "agience-client")
-    monkeypatch.setattr(config, "PLATFORM_CLIENT_IDS", ["platform"])
+    monkeypatch.setattr(config, "PLATFORM_CLIENT_IDS", ["platform", "agience-cli"])
     monkeypatch.setattr(config, "MANTLE_URI", "https://mantle.agience.ai", raising=False)
     monkeypatch.setattr(config, "ORIGIN_URI", "https://origin.agience.ai", raising=False)
     monkeypatch.setattr(config, "APP_URI", "https://my.agience.ai", raising=False)
@@ -81,6 +84,22 @@ def test_a_production_callback_is_not_admitted_for_the_other_client(db_client, p
     resp = _authorize(db_client, client_id=client_id, redirect_uri=uri)
     assert resp.status_code == 403
     assert "CLIENT_REDIRECT_URIS" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize("client_id,uri", [
+    ("agience-cli", "http://127.0.0.1:53135/callback"),       # another port
+    ("agience-cli", "http://localhost:53134/callback"),       # Claude Code's, which is registered
+    ("agience-cli", "http://127.0.0.1:53134/other"),          # another path
+    ("agience-cli", "http://[::1]:53134/callback"),           # a loopback it does not list
+    ("agience-cli", "https://my.agience.ai/auth/callback"),   # another client's callback
+    ("agience-cli", "https://evil.example/callback"),
+    ("platform", "http://127.0.0.1:53134/callback"),          # the CLI's callback, for the app
+])
+def test_the_cli_s_loopback_callback_is_its_own_and_nothing_else_is(db_client, production,
+                                                                   client_id, uri):
+    resp = _authorize(db_client, client_id=client_id, redirect_uri=uri)
+    assert resp.status_code == 403, (client_id, uri, resp.status_code)
+    assert "location" not in {k.lower() for k in resp.headers}
 
 
 # ---------------------------------------------------------------------------
@@ -295,7 +314,26 @@ def test_a_first_party_loopback_entry_is_exact_port_included(production, monkeyp
     assert is_client_redirect_allowed(listed, client_id="platform")
     assert not is_client_redirect_allowed("http://localhost:9999/auth/callback",
                                           client_id="platform")
-    assert is_registered_redirect_allowed("http://localhost:9999/auth/callback", [listed])
+    assert not is_registered_redirect_allowed("http://localhost:9999/auth/callback", [listed]), \
+        "the name localhost is compared whole for a registration too"
+
+
+@pytest.mark.parametrize("listed, requested, allowed", [
+    ("http://127.0.0.1/cb", "http://127.0.0.1:53135/cb", True),      # an IP literal: any port
+    ("http://[::1]/cb", "http://[::1]:53135/cb", True),
+    ("http://127.0.0.1:53134/cb", "http://127.0.0.1:53135/cb", True),
+    ("http://localhost:53134/cb", "http://localhost:53134/cb", True),  # the name: exactly
+    ("http://localhost:53134/cb", "http://localhost:53135/cb", False),
+    ("http://localhost:53134/cb", "http://127.0.0.1:53134/cb", False),
+    ("http://127.0.0.1:53134/cb", "http://localhost:53134/cb", False),
+    ("http://127.0.0.1/cb", "http://127.0.0.1:53135/other", False),
+])
+def test_a_registered_redirect_varies_its_port_only_on_a_loopback_ip_literal(listed, requested, allowed):
+    """One rule for every registered client (RFC 8252 sections 7.3 and 8.3): a listed 127.0.0.1 or
+    [::1] callback admits any port; the name localhost, and every other host, is matched whole."""
+    from origin.services.auth_service import is_registered_redirect_allowed
+
+    assert is_registered_redirect_allowed(requested, [listed]) is allowed
 
 
 def test_discovery_offers_s256_alone(db_client):

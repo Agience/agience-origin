@@ -47,9 +47,9 @@ def _head():
 
 
 def _cursor(store):
-    row = store.graph.db.read().execute(
-        "SELECT seq FROM authority_receipt WHERE subject = 'ledger:applied'").fetchone()
-    return int(row[0]) if row else 0
+    from mantle.db import reach_journal
+    row = reach_journal.cursor(store.graph.db.read(), "ledger:applied")
+    return row[0] if row else 0
 
 
 def _old_mantle_walks(store, monkeypatch, head):
@@ -104,6 +104,7 @@ def test_a_store_an_earlier_one_page_run_marked_is_caught_up_again(custody_clien
     caught up again under the new marker."""
     from mantle.db import lattice_api as la
     from mantle.services import authority_ledger as mantle_ledger
+    from mantle.db import reach_journal
     c = custody_client
     alice_id, carol_id = world["alice"][0], world["carol"][0]
     af.ok(af.session_submit(c, alice_id, af.grant("g-cr", carol_id, "W", ["read"])))
@@ -117,8 +118,7 @@ def test_a_store_an_earlier_one_page_run_marked_is_caught_up_again(custody_clien
                  if e["body"].get("grant_id") == "g-cr")
     mantle_ledger._apply_session(mantle_store, early)
     with mantle_store.graph.db.write() as cur:
-        cur.execute("INSERT OR REPLACE INTO authority_receipt(subject, kind, seq, entry_hash) "
-                    "VALUES('ledger:catchup-review17', 'catchup', ?, NULL)", (head,))
+        reach_journal.put_cursor(cur, "ledger:catchup-review17", head)
     assert la.get_grant_by_id(mantle_store, "g-cr").state == "active"
     mantle_ledger.apply_remote(mantle_store, _RealFeed())
     assert la.get_grant_by_id(mantle_store, "g-cr").state == "revoked"
@@ -151,6 +151,7 @@ def test_an_operator_revoke_past_the_first_page_is_not_overwritten(custody_clien
 def test_a_short_page_leaves_the_catch_up_undone(custody_client, world, mantle_store,
                                                  monkeypatch, small_pages):
     from mantle.services import authority_ledger as mantle_ledger
+    from mantle.db import reach_journal
     c = custody_client
     alice_id, carol_id = world["alice"][0], world["carol"][0]
     _fill(c, alice_id, carol_id, 12)
@@ -162,10 +163,7 @@ def test_a_short_page_leaves_the_catch_up_undone(custody_client, world, mantle_s
             page = super().ledger_feed(after)
             return page if after == 0 else {"entries": [], "head": page["head"]}
     assert mantle_ledger.catch_up_skipped(mantle_store, _Short()) == 0
-    row = mantle_store.graph.db.read().execute(
-        "SELECT seq FROM authority_receipt WHERE subject = ?",
-        (mantle_ledger._CATCHUP,)).fetchone()
-    assert row is None                                      # not marked: it runs again
+    assert reach_journal.cursor(mantle_store.graph.db.read(), mantle_ledger._CATCHUP) is None  # not marked: it runs again
 
 
 # -- F2: one stored expiry, read one way on both sides -------------------------------------------

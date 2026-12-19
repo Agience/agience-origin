@@ -6,6 +6,7 @@ Backed by `origin.services.passkey_service`.
 from __future__ import annotations
 
 import logging
+import uuid
 from typing import Optional
 
 from fastapi import Request, APIRouter, Depends, HTTPException
@@ -65,6 +66,16 @@ class LoginCompleteResponse(BaseModel):
 
 class CredentialListResponse(BaseModel):
     credentials: list[dict]
+
+
+class PublicKey(BaseModel):
+    credential_id: str
+    public_key_pem: str
+
+
+class PublicKeysResponse(BaseModel):
+    rp_id: str
+    keys: list[PublicKey]
 
 
 def _require_interactive_user(auth: AuthContext) -> str:
@@ -255,6 +266,17 @@ async def list_passkeys(
     _require_interactive_user(auth)
     creds = passkey_service.list_credentials(db, auth.user_id)
     return CredentialListResponse(credentials=creds)
+
+
+@passkey_router.get("/keys/{person_id}", response_model=PublicKeysResponse)
+async def person_public_keys(person_id: str, db: Session = Depends(get_db)):
+    """A person's passkey public keys, unauthenticated like a JWKS: what checks a slip the person
+    signed with a passkey (`mantle.slip`) offline. An id that is not a person's id is a 404."""
+    try:
+        uuid.UUID(person_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="No such person") from None
+    return PublicKeysResponse(**passkey_service.public_keys(db, person_id))
 
 
 @passkey_router.delete("/credentials/{credential_id}")

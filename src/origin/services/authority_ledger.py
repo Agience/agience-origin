@@ -81,15 +81,15 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from origin.models.authority_ledger import (
     AuthorityBatch,
-    AuthorityBootstrapWindow, AuthorityEdge, AuthorityEntry, AuthorityGrant, AuthorityNode,
-    AuthorityRoot, AuthoritySigningKey,
+    AuthorityBootstrapWindow, AuthoritySigningKey,
 )
+from origin.services import ledger_store
+from origin.services import replica_store as rs
 from origin.services.authority_reach import ACTIONS, Grant, Mask, MemoryReplica, Reach, unexpired
 
 logger = logging.getLogger(__name__)
@@ -148,7 +148,7 @@ from prism.trust.ledger import target_digest  # noqa: E402,F401  (shared, review
 
 # -- the replica over Origin's tables -----------------------------------------------------------
 
-def _grant_of(row: AuthorityGrant) -> Grant:
+def _grant_of(row) -> Grant:
     return Grant(id=row.grant_id, grantee_id=row.grantee_id, grantee_type=row.grantee_type,
                  resource_id=row.resource_id,
                  actions=frozenset(a for a in (row.actions or "").split(",") if a),
@@ -168,40 +168,35 @@ class SqlReplica:
 
     def grants_held_by(self, grantee_id):
         return [_grant_of(r) for r in
-                self.db.query(AuthorityGrant).filter(AuthorityGrant.grantee_id == grantee_id)]
+                rs.find(self.db, rs.GRANTS, grantee_id=grantee_id)]
 
     def grants_on(self, resource_id):
         return [_grant_of(r) for r in
-                self.db.query(AuthorityGrant).filter(AuthorityGrant.resource_id == resource_id)]
+                rs.find(self.db, rs.GRANTS, resource_id=resource_id)]
 
     def grants_held_by_on(self, grantee_id, resource_ids):
         """`grants_held_by` cut to the grants on `resource_ids`: what one reach verdict reads."""
         ids = sorted({str(i) for i in resource_ids})
         out = []
         for at in range(0, len(ids), 500):
-            out += [_grant_of(r) for r in self.db.query(AuthorityGrant).filter(
-                AuthorityGrant.grantee_id == grantee_id,
-                AuthorityGrant.resource_id.in_(ids[at:at + 500]))]
+            out += [_grant_of(r) for r in rs.find(self.db, rs.GRANTS, grantee_id=grantee_id,
+                                                  among={"resource_id": ids[at:at + 500]})]
         return out
 
     def grants_held_count(self, grantee_id):
-        return (self.db.query(func.count(AuthorityGrant.grant_id))
-                .filter(AuthorityGrant.grantee_id == grantee_id).scalar() or 0)
+        return rs.count(self.db, rs.GRANTS, grantee_id=grantee_id)
 
     def grant(self, grant_id):
-        row = self.db.get(AuthorityGrant, grant_id)
+        row = rs.get(self.db, rs.GRANTS, grant_id)
         return _grant_of(row) if row else None
 
     def origin_parents(self, node_id):
-        rows = (self.db.query(AuthorityEdge)
-                .filter(AuthorityEdge.dst == node_id, AuthorityEdge.origin.is_(True))
-                .order_by(AuthorityEdge.src).all())
+        rows = rs.find(self.db, rs.EDGES, dst=node_id, origin=True, order_by="src")
         return [(r.src, _prop_load(r.propagate)) for r in rows]
 
     def parents(self, node_id):
         """Every edge into `node_id`, the creation edge or any other: `(src, propagate)`."""
-        rows = (self.db.query(AuthorityEdge).filter(AuthorityEdge.dst == node_id)
-                .order_by(AuthorityEdge.src).all())
+        rows = rs.find(self.db, rs.EDGES, dst=node_id, order_by="src")
         return [(r.src, _prop_load(r.propagate)) for r in rows]
 
     def parents_many(self, node_ids):
@@ -211,54 +206,46 @@ class SqlReplica:
         ids = list(dict.fromkeys(str(i) for i in node_ids))
         out: Dict[str, List[Tuple[str, Any, bool]]] = {}
         for at in range(0, len(ids), 500):
-            rows = (self.db.query(AuthorityEdge)
-                    .filter(AuthorityEdge.dst.in_(ids[at:at + 500]))
-                    .order_by(AuthorityEdge.dst, AuthorityEdge.src).all())
+            rows = rs.find(self.db, rs.EDGES, among={"dst": ids[at:at + 500]},
+                           order_by=("dst", "src"))
             for r in rows:
                 out.setdefault(r.dst, []).append((r.src, _prop_load(r.propagate), bool(r.origin)))
         return out
 
     def origin_children(self, node_id):
-        rows = (self.db.query(AuthorityEdge.dst)
-                .filter(AuthorityEdge.src == node_id, AuthorityEdge.origin.is_(True))
-                .order_by(AuthorityEdge.dst).all())
-        return [r[0] for r in rows]
+        return [r.dst for r in rs.find(self.db, rs.EDGES, src=node_id, origin=True,
+                                       order_by="dst")]
 
     def children(self, node_id):
         """Every edge out of `node_id`, the creation edges and the links: `(dst, propagate)`."""
-        rows = (self.db.query(AuthorityEdge).filter(AuthorityEdge.src == node_id)
-                .order_by(AuthorityEdge.dst).all())
+        rows = rs.find(self.db, rs.EDGES, src=node_id, order_by="dst")
         return [(r.dst, _prop_load(r.propagate)) for r in rows]
 
     def origin_added_by(self, node_id):
-        row = (self.db.query(AuthorityEdge)
-               .filter(AuthorityEdge.dst == node_id, AuthorityEdge.origin.is_(True))
-               .order_by(AuthorityEdge.src).first())
+        row = rs.first(self.db, rs.EDGES, dst=node_id, origin=True, order_by="src")
         return row.added_by if row is not None else None
 
     def edge(self, src, dst):
-        row = self.db.get(AuthorityEdge, (src, dst))
+        row = rs.get(self.db, rs.EDGES, (src, dst))
         if row is None:
             return None
         return {"origin": bool(row.origin), "propagate": _prop_load(row.propagate)}
 
     def has_edges(self, node_id):
-        q = self.db.query(AuthorityEdge)
-        return (q.filter(AuthorityEdge.src == node_id).first() is not None
-                or q.filter(AuthorityEdge.dst == node_id).first() is not None)
+        return (rs.first(self.db, rs.EDGES, src=node_id) is not None
+                or rs.first(self.db, rs.EDGES, dst=node_id) is not None)
 
     def has_members(self, node_id):
-        return self.db.query(AuthorityEdge).filter(AuthorityEdge.src == node_id).first() \
-            is not None
+        return rs.first(self.db, rs.EDGES, src=node_id) is not None
 
     def root_entry(self, principal_id):
-        row = self.db.get(AuthorityRoot, principal_id)
+        row = rs.get(self.db, rs.ROOTS, principal_id)
         if row is None:
             return None
         return {"root_id": row.root_id, "registered_by": row.registered_by}
 
     def node(self, node_id):
-        row = self.db.get(AuthorityNode, node_id)
+        row = rs.get(self.db, rs.NODES, node_id)
         if row is None:
             return None
         return _node_view(row.created_by, row.member, row.part_removed_seq,
@@ -282,22 +269,18 @@ class SqlReplica:
         return (str(p.email or ""), bool(getattr(p, "email_verified", False)))
 
     def job_grant(self, grant_id):
-        from origin.models.authority_ledger import AuthorityJobGrant
-        row = self.db.get(AuthorityJobGrant, grant_id)
+        row = rs.get(self.db, rs.JOB_GRANTS, grant_id)
         return None if row is None else job_grant_view(row)
 
     def claims_of(self, invite_id):
-        return (self.db.query(AuthorityGrant)
-                .filter(AuthorityGrant.claimed_from == invite_id).count())
+        return rs.count(self.db, rs.GRANTS, claimed_from=invite_id)
 
     def key(self, grant_id):
-        from origin.models.authority_ledger import AuthorityKey
-        row = self.db.get(AuthorityKey, grant_id)
+        row = rs.get(self.db, rs.KEYS, grant_id)
         return None if row is None else key_view(row)
 
     def key_by_hash(self, token_hash):
-        from origin.models.authority_ledger import AuthorityKey
-        row = self.db.query(AuthorityKey).filter(AuthorityKey.token_hash == token_hash).first()
+        row = rs.first(self.db, rs.KEYS, token_hash=token_hash)
         return None if row is None else key_view(row)
 
 
@@ -355,11 +338,11 @@ class History(_RulesHistory):
     def created_in_batch(self, node: str, batch: str, actor: str) -> Optional[str]:
         if self.db is None:
             return None
-        made = self.db.get(AuthorityNode, node)
+        made = rs.get(self.db, rs.NODES, node)
         if made is None:
             return None
         # The entry that brought the node into being, and nothing that merely restates it.
-        row = self.db.get(AuthorityEntry, made.seq)
+        row = ledger_store.entry(self.db, made.seq)
         if (row is None or row.batch != batch or row.actor != actor or row.bootstrap
                 or row.compensates is not None):
             return None
@@ -416,14 +399,9 @@ install_history(History)
 def held_artifact_grant(db: Session, parent: str, child: str):
     """The live grant by which `parent` may invoke `child`, or None: active, unexpired, Invoke,
     the child not deleted at Origin, and its maker still reaching Invoke on the child."""
-    from origin.models.authority_ledger import AuthorityGrant
 
-    rows = (db.query(AuthorityGrant)
-            .filter(AuthorityGrant.grantee_type == ARTIFACT_GRANTEE,
-                    AuthorityGrant.grantee_id == str(parent),
-                    AuthorityGrant.resource_id == str(child),
-                    AuthorityGrant.state == _ACTIVE, AuthorityGrant.effect == "allow")
-            .order_by(AuthorityGrant.seq))
+    rows = rs.find(db, rs.GRANTS, grantee_type=ARTIFACT_GRANTEE, grantee_id=str(parent),
+                   resource_id=str(child), state=_ACTIVE, effect="allow", order_by="seq")
     rc = None
     for row in rows:
         if "invoke" not in (row.actions or "").split(",") or not unexpired(row.expires_at):
@@ -440,15 +418,12 @@ def held_reach(db: Session, rc: Reach, person: str, parent: str, child: str) -> 
     holds (`grantee_type` `artifact`), and the child itself with what the parent holds on it, each
     action only while the grant's maker still reaches it and the person reaches it too, never on
     an artifact deleted at Origin."""
-    from origin.models.authority_ledger import AuthorityGrant
 
-    rows = (db.query(AuthorityGrant)
-            .filter(AuthorityGrant.grantee_type == ARTIFACT_GRANTEE,
-                    AuthorityGrant.state == _ACTIVE, AuthorityGrant.effect == "allow")
-            .filter(((AuthorityGrant.grantee_id == str(child))
-                     | ((AuthorityGrant.grantee_id == str(parent))
-                        & (AuthorityGrant.resource_id == str(child)))))
-            .order_by(AuthorityGrant.seq))
+    live = dict(grantee_type=ARTIFACT_GRANTEE, state=_ACTIVE, effect="allow")
+    rows = sorted({r.grant_id: r for r in (
+        rs.find(db, rs.GRANTS, grantee_id=str(child), **live)
+        + rs.find(db, rs.GRANTS, grantee_id=str(parent), resource_id=str(child), **live))}.values(),
+        key=lambda r: r.seq)
     out: dict = {}
     for row in rows:
         rid = str(row.resource_id)
@@ -526,7 +501,7 @@ def _squat_alert(db: Session, node: str, person: str) -> None:
     signed up, or under an address they took later) raises an operator alert; the operator
     clears it with `retire_root`."""
     try:
-        root = db.get(AuthorityRoot, node)
+        root = rs.get(db, rs.ROOTS, node)
     except Exception:  # noqa: BLE001 — no replica tables: nothing to compare
         return
     if root is None or not root.registered_by or root.registered_by == person:
@@ -542,9 +517,8 @@ def _squat_alert(db: Session, node: str, person: str) -> None:
     db.commit()
 
 
-def _last_link(db: Session, provider: str, subject: str) -> Optional[AuthorityEntry]:
-    rows = (db.query(AuthorityEntry).filter(AuthorityEntry.kind == "link")
-            .order_by(AuthorityEntry.seq.desc()).all())
+def _last_link(db: Session, provider: str, subject: str) -> Optional[ledger_store.Entry]:
+    rows = ledger_store.entries(db, kind="link", newest_first=True)
     for row in rows:
         b = json.loads(row.body)
         if b.get("provider") == provider and b.get("subject") == subject:
@@ -555,7 +529,7 @@ def _last_link(db: Session, provider: str, subject: str) -> Optional[AuthorityEn
 def _decide_compensation(db: Session, ctx: Context, b: dict) -> str:
     """A compensating entry withdraws entry `ctx.compensates`, made by the same actor, while it is
     still the latest change to that row."""
-    row = db.get(AuthorityEntry, int(ctx.compensates))
+    row = ledger_store.entry(db, ctx.compensates)
     # A withdrawal retried later (Mantle's outstanding one) comes as the system principal's
     # narrowing: any actor's entry, past the window, and still only while it is the latest change.
     retried = ctx.kind in ("background", "operator")
@@ -583,15 +557,15 @@ def _decide_compensation(db: Session, ctx: Context, b: dict) -> str:
         raise EntryRefused("a retried withdrawal never lifts a deny; the operator resolves it")
     if row.kind == "edge.add" and b["kind"] == "edge.remove" and (
             orig["src"], orig["dst"]) == (b["src"], b["dst"]):
-        cur = db.get(AuthorityEdge, (b["src"], b["dst"]))
+        cur = rs.get(db, rs.EDGES, (b["src"], b["dst"]))
     elif row.kind == "grant" and b["kind"] == "grant" and orig["grant_id"] == b["grant_id"] \
             and b["state"] == "retired":
-        cur = db.get(AuthorityGrant, b["grant_id"])
+        cur = rs.get(db, rs.GRANTS, b["grant_id"])
     else:
         raise EntryRefused("a compensating entry is the narrowing inverse of the entry it "
                            "withdraws", 400)
     if cur is None or cur.seq != row.seq:
-        latest = db.get(AuthorityEntry, cur.seq) if cur is not None else None
+        latest = ledger_store.entry(db, cur.seq) if cur is not None else None
         raise EntryRefused(
             "the row has changed since; it is not withdrawn (latest entry "
             f"{cur.seq if cur is not None else 'none'}"
@@ -616,9 +590,8 @@ def _decide_compensation(db: Session, ctx: Context, b: dict) -> str:
             # A grant retired with its resource deleted (the one grant change a token Mantle holds
             # makes, review 12): undone only while the actor still holds the Delete it was made
             # under, on the collection the resource was removed from.
-            parents = [json.loads(e.body).get("src") for e in db.query(AuthorityEntry).filter(
-                AuthorityEntry.batch == row.batch, AuthorityEntry.kind == "edge.remove",
-                AuthorityEntry.actor == row.actor) if json.loads(e.body).get("dst")
+            parents = [json.loads(e.body).get("src") for e in ledger_store.entries(
+                db, batch=row.batch, kind="edge.remove", actor=row.actor) if json.loads(e.body).get("dst")
                 == restored["resource_id"] and _was_creation_edge(
                     db, json.loads(e.body).get("src") or "", restored["resource_id"], e.seq)]
             if not any(p and rc.reaches(ctx.actor, p, "delete") for p in parents):
@@ -635,12 +608,12 @@ def _decide_compensation(db: Session, ctx: Context, b: dict) -> str:
     return f"withdraws entry {row.seq}"
 
 
-def _restores_wider(db: Session, row: AuthorityEntry, restored: dict) -> bool:
+def _restores_wider(db: Session, row: ledger_store.Entry, restored: dict) -> bool:
     if restored["kind"] == "grant":
-        cur = db.get(AuthorityGrant, restored["grant_id"])
+        cur = rs.get(db, rs.GRANTS, restored["grant_id"])
         return _widens(_grant_of(cur) if cur is not None else None, _grant_from_body(restored))
     if restored["kind"] == "edge.add":
-        cur = db.get(AuthorityEdge, (restored["src"], restored["dst"]))
+        cur = rs.get(db, rs.EDGES, (restored["src"], restored["dst"]))
         if cur is None:
             return True
         return (bool(restored["origin"]) and not bool(cur.origin)) or _wider_mask(
@@ -680,13 +653,10 @@ def edge_dst_of(kind: str, b: dict) -> Optional[str]:
 
 def _before_on_row(db: Session, key: str, kinds: tuple, before_seq: int):
     """The newest entry of `kinds` before `before_seq` that wrote row `key`: one indexed read."""
-    return (db.query(AuthorityEntry)
-            .filter(AuthorityEntry.row_key == key, AuthorityEntry.seq < before_seq,
-                    AuthorityEntry.kind.in_(kinds))
-            .order_by(AuthorityEntry.seq.desc()).first())
+    return ledger_store.first(db, row_key=key, before=before_seq, kinds=kinds, newest_first=True)
 
 
-def prior_state(db: Session, row: AuthorityEntry) -> dict:
+def prior_state(db: Session, row: ledger_store.Entry) -> dict:
     """What withdrawing entry `row` restores: its row as the entry before it on that row left it
     (every entry's body is the row's whole state, a withdrawal's included), or, when `row` brought
     the row into being, its absence: a grant retired, an edge removed. One indexed read, however
@@ -732,13 +702,13 @@ def confirm_digest(seqs: list) -> str:
 def confirm(db: Session, seqs: list, submitted_by: str) -> int:
     """`submitted_by` committed the writes these entries were made for. Only entries it submitted
     and that are still pending are confirmed; any other seq refuses the whole call."""
-    rows = [db.get(AuthorityEntry, int(s)) for s in seqs]
+    rows = [ledger_store.entry(db, s) for s in seqs]
     for s, row in zip(seqs, rows):
         if row is None or row.submitted_by != submitted_by or row.confirmed or row.resolved_by:
             raise EntryRefused(f"entry {s} is not one this service submitted and holds pending",
                                403)
     for row in rows:
-        row.confirmed = True
+        ledger_store.mark(db, row, confirmed=True)
     db.commit()
     return len(rows)
 
@@ -746,10 +716,18 @@ def confirm(db: Session, seqs: list, submitted_by: str) -> int:
 def unconfirmed(db: Session) -> list:
     """Entries submitted and neither confirmed nor resolved: a write that may not have committed,
     or a withdrawal still due at Mantle."""
-    q = (db.query(AuthorityEntry).filter(AuthorityEntry.confirmed.is_(False),
-                                          AuthorityEntry.resolved_by.is_(None))
-         .order_by(AuthorityEntry.seq))
-    return [_entry_view(r) for r in q]
+    return [_entry_view(r) for r in ledger_store.entries(db, pending=True)]
+
+
+def unconfirmed_of(db: Session, submitted_by: str) -> list:
+    """The entries `submitted_by` submitted that are neither confirmed nor resolved, oldest first:
+    what that service still has to confirm or settle. Each carries what the service reconciles
+    on: `seq`, `kind`, `row_key`, `entry_hash`, `created_time` and its `body`, so the service
+    reads no page of the feed to judge it."""
+    q = ledger_store.entries(db, submitted_by=str(submitted_by), pending=True)
+    return [{"seq": r.seq, "kind": r.kind, "row_key": r.row_key, "entry_hash": r.entry_hash,
+             "created_time": _aware(r.created_time).isoformat(), "body": json.loads(r.body)}
+            for r in q]
 
 
 def _entry_view(r) -> dict:
@@ -760,21 +738,13 @@ def _entry_view(r) -> dict:
 
 
 def entries_by_credential(db: Session, credential_ref: Optional[str], since, until) -> list:
-    q = db.query(AuthorityEntry)
-    if credential_ref:
-        q = q.filter(AuthorityEntry.credential_ref == credential_ref)
-    if since is not None:
-        q = q.filter(AuthorityEntry.created_time >= since)
-    if until is not None:
-        q = q.filter(AuthorityEntry.created_time <= until)
-    return [_entry_view(r) for r in q.order_by(AuthorityEntry.seq)]
+    return [_entry_view(r) for r in ledger_store.entries(
+        db, credential_ref=credential_ref or None, since=since, until=until)]
 
 
 def _last_creation_parent(db: Session, node: str) -> Optional[str]:
     """The `src` of the last creation edge (`edge.add`, origin) the ledger added into `node`."""
-    for row in (db.query(AuthorityEntry).filter(AuthorityEntry.edge_dst == node,
-                                                AuthorityEntry.kind == "edge.add")
-                .order_by(AuthorityEntry.seq.desc())):
+    for row in ledger_store.entries(db, edge_dst=node, kind="edge.add", newest_first=True):
         b = json.loads(row.body)
         if b.get("dst") == node and b.get("origin"):
             return b.get("src")
@@ -786,7 +756,7 @@ def restore_creation_edge(db: Session, seq: int, operator_id: str, ref: str) -> 
     another container still held it (2026-11-14: a drag-move did, and Origin read the member as
     deleted). The creation edge comes back as it was, mask included; nothing else changes.
     Refused unless the member is still held elsewhere and has no creation edge now."""
-    row = db.get(AuthorityEntry, int(seq))
+    row = ledger_store.entry(db, seq)
     if row is None or row.kind != "edge.remove":
         raise EntryRefused(f"entry {seq} is not an edge removal", 400)
     b = json.loads(row.body)
@@ -794,10 +764,9 @@ def restore_creation_edge(db: Session, seq: int, operator_id: str, ref: str) -> 
     prior = json.loads(prev.body) if prev is not None else None
     if prior is None or not prior.get("origin"):
         raise EntryRefused(f"entry {seq} did not remove a creation edge", 400)
-    holders = db.query(AuthorityEdge).filter(AuthorityEdge.dst == b["dst"])
-    if holders.filter(AuthorityEdge.origin.is_(True)).count():
+    if rs.count(db, rs.EDGES, dst=b["dst"], origin=True):
         raise EntryRefused(f"{b['dst']} has a creation edge now", 409)
-    if not holders.count():
+    if not rs.count(db, rs.EDGES, dst=b["dst"]):
         raise EntryRefused(f"no container holds {b['dst']}: it was deleted, not orphaned", 409)
     body = {"kind": "edge.add", "src": b["src"], "dst": b["dst"], "origin": True,
             "propagate": prior.get("propagate")}
@@ -807,7 +776,7 @@ def restore_creation_edge(db: Session, seq: int, operator_id: str, ref: str) -> 
 
 def _link_adder(db: Session, src: str, dst: str) -> str:
     """Whoever added the edge src -> dst, or "" (no such edge, or no adder recorded)."""
-    row = db.get(AuthorityEdge, (src, dst))
+    row = rs.get(db, rs.EDGES, (src, dst))
     return (row.added_by or "") if row is not None else ""
 
 
@@ -825,8 +794,7 @@ def links_to_conduct(db: Session) -> tuple:
     store as it stands, before any of them changes."""
     rc = reach(db)
     conduct, kept = [], []
-    for row in (db.query(AuthorityEdge).filter(AuthorityEdge.origin.is_(False))
-                .order_by(AuthorityEdge.src, AuthorityEdge.dst)):
+    for row in rs.find(db, rs.EDGES, origin=False, order_by=("src", "dst")):
         if not _same_mask(_prop_load(row.propagate), []):
             continue
         mask = _link_adder_mask(rc, db, row.src, row.dst)
@@ -853,12 +821,12 @@ def revoke_entry(db: Session, seq: int, operator_id: str, ref: str) -> Optional[
     """The operator's narrowing undoing entry `seq`: a grant it made is revoked, an edge it
     added is removed. Appended to the ledger as the operator's entry. None if nothing is left
     to undo."""
-    row = db.get(AuthorityEntry, int(seq))
+    row = ledger_store.entry(db, seq)
     if row is None:
         raise EntryRefused(f"no entry {seq}", 404)
     b = json.loads(row.body)
     if row.kind == "grant" and b.get("effect") == "allow" and b.get("state") == "active":
-        cur = db.get(AuthorityGrant, b["grant_id"])
+        cur = rs.get(db, rs.GRANTS, b["grant_id"])
         if cur is None or cur.state != "active":
             return None
         inverse = {**b, "state": "revoked"}
@@ -866,7 +834,7 @@ def revoke_entry(db: Session, seq: int, operator_id: str, ref: str) -> Optional[
         inverse = {**inverse, "actions": sorted(current.actions), "effect": current.effect,
                    "expires_at": current.expires_at}
     elif row.kind == "edge.add":
-        if db.get(AuthorityEdge, (b["src"], b["dst"])) is None:
+        if rs.get(db, rs.EDGES, (b["src"], b["dst"])) is None:
             return None
         inverse = {"kind": "edge.remove", "src": b["src"], "dst": b["dst"]}
     else:
@@ -969,13 +937,11 @@ def grant_still_held(db: Session, row, *, rc: Optional[Reach] = None) -> bool:
 def live_job_grant(db: Session, *, job: str, principal: str):
     """The live job grant naming `job` that covers `principal` (its own key, or a listed
     collection's key), or None."""
-    from origin.models.authority_ledger import AuthorityJobGrant
     from origin.services.authority_reach import collection_key_collection
 
     coll = collection_key_collection(principal)
     now = datetime.now(timezone.utc)
-    for row in db.query(AuthorityJobGrant).filter(AuthorityJobGrant.job == job,
-                                                  AuthorityJobGrant.state == _ACTIVE):
+    for row in rs.find(db, rs.JOB_GRANTS, job=job, state=_ACTIVE):
         try:
             if parse_time(row.expires_at) <= now:
                 continue
@@ -989,17 +955,14 @@ def live_job_grant(db: Session, *, job: str, principal: str):
 
 
 def job_grants(db: Session) -> list:
-    from origin.models.authority_ledger import AuthorityJobGrant
-    return [job_grant_view(r) for r in
-            db.query(AuthorityJobGrant).order_by(AuthorityJobGrant.seq)]
+    return [job_grant_view(r) for r in rs.find(db, rs.JOB_GRANTS, order_by="seq")]
 
 
 def person_job_grants(db: Session, person_id: str) -> list:
     """The job grants a person made, or that name their own key."""
-    from origin.models.authority_ledger import AuthorityJobGrant
-    return [job_grant_view(r) for r in db.query(AuthorityJobGrant).filter(
-        (AuthorityJobGrant.created_by == person_id) | (AuthorityJobGrant.principal == person_id))
-        .order_by(AuthorityJobGrant.seq)]
+    rows = {r.grant_id: r for r in (rs.find(db, rs.JOB_GRANTS, created_by=person_id)
+                                    + rs.find(db, rs.JOB_GRANTS, principal=person_id))}
+    return [job_grant_view(r) for r in sorted(rows.values(), key=lambda r: r.seq)]
 
 
 def page_job_grant(db: Session, person_id: str, *, job: str, expires_at: str,
@@ -1032,8 +995,7 @@ def session_entry(db: Session, person_id: str, entry: dict,
 def page_revoke_job_grant(db: Session, person_id: str, grant_id: str) -> Optional[dict]:
     """The person revokes a job grant they made or that names their key: None if it is not one
     of theirs."""
-    from origin.models.authority_ledger import AuthorityJobGrant
-    row = db.get(AuthorityJobGrant, grant_id)
+    row = rs.get(db, rs.JOB_GRANTS, grant_id)
     if row is None or person_id not in (row.created_by, row.principal):
         return None
     v = job_grant_view(row)
@@ -1103,24 +1065,20 @@ def page_mint_key(db: Session, person_id: str, *, name: str, expires_at: str, me
 
 
 def _key_row(db: Session, key_id: str):
-    from origin.models.authority_ledger import AuthorityKey
-    return db.get(AuthorityKey, key_id)
+    return rs.get(db, rs.KEYS, key_id)
 
 
 def person_keys(db: Session, person_id: str) -> list:
     """The keys the person minted, with what each carries; no token, no hash."""
-    from origin.models.authority_ledger import AuthorityKey
     out = []
-    for row in (db.query(AuthorityKey).filter(AuthorityKey.created_by == person_id)
-                .order_by(AuthorityKey.seq)):
+    for row in rs.find(db, rs.KEYS, created_by=person_id, order_by="seq"):
         v = key_view(row)
         v.pop("token_hash")
         v["members"] = [{"resource_id": g.resource_id, "actions": g.actions.split(",")
                          if g.actions else [], "state": g.state,
                          **({"name": g.name} if g.name else {})}
-                        for g in db.query(AuthorityGrant).filter(
-                            AuthorityGrant.grantee_id == row.grant_id,
-                            AuthorityGrant.grantee_type == "grant")]
+                        for g in rs.find(db, rs.GRANTS, grantee_id=row.grant_id,
+                                         grantee_type="grant")]
         out.append(v)
     return out
 
@@ -1139,10 +1097,8 @@ def page_revoke_key(db: Session, person_id: str, key_id: str) -> Optional[dict]:
 def revoke_person_job_grants(db: Session, person_id: str) -> int:
     """Every live job grant the person made, revoked as the operator's narrowing (sign-out
     everywhere): their own right to revoke may already be gone with their Admin."""
-    from origin.models.authority_ledger import AuthorityJobGrant
     n = 0
-    for row in db.query(AuthorityJobGrant).filter(AuthorityJobGrant.created_by == person_id,
-                                                  AuthorityJobGrant.state == _ACTIVE).all():
+    for row in rs.find(db, rs.JOB_GRANTS, created_by=person_id, state=_ACTIVE):
         v = job_grant_view(row)
         append(db, _job_grant_body(v, "revoked"),
                actor=Actor(person_id, "operator", f"sign-out:{person_id}"),
@@ -1249,9 +1205,8 @@ def _rotation(db: Session, principal: str):
 
 
 def _grant_live(db: Session, grant_id: Optional[str]) -> bool:
-    from origin.models.authority_ledger import AuthorityJobGrant
 
-    row = db.get(AuthorityJobGrant, grant_id) if grant_id else None
+    row = rs.get(db, rs.JOB_GRANTS, grant_id) if grant_id else None
     if row is None or row.state != _ACTIVE:
         return False
     try:
@@ -1333,12 +1288,11 @@ def charged_root_shares(db: Session) -> dict:
     counts and ids. `activated` is done; `pending` is a split not activated (re-run step 21 and
     record a fresh kcv); `none` holds no share (not split: its key was removed, or the split has
     not run)."""
-    from origin.models.authority_ledger import AuthorityNode
     from origin.models.key_custody import KeyCustodyShare
 
     rc = reach(db)
     out = {"activated": [], "pending": [], "none": []}
-    for n in db.query(AuthorityNode).filter(AuthorityNode.part_removed_seq.isnot(None)):
+    for n in rs.find(db, rs.NODES, not_null=("part_removed_seq",)):
         if not charged_root(rc, n.node_id):
             continue
         share = db.get(KeyCustodyShare, n.node_id)
@@ -1365,7 +1319,6 @@ def charged_root_shares(db: Session) -> dict:
 def end_charged_custody(db: Session, principal: str) -> int:
     """The split of a charged root's key read back and was activated: every live
     `platform.custody` grant over it is revoked, as the operator's narrowing. Returns how many."""
-    from origin.models.authority_ledger import AuthorityJobGrant
     from origin.services.platform_settings_service import settings as _ps
 
     try:
@@ -1375,10 +1328,8 @@ def end_charged_custody(db: Session, principal: str) -> int:
     if not operator:
         return 0
     n = 0
-    for row in db.query(AuthorityJobGrant).filter(
-            AuthorityJobGrant.job == NON_PERSON_CUSTODY_JOB,
-            AuthorityJobGrant.principal == principal,
-            AuthorityJobGrant.state == _ACTIVE).all():
+    for row in rs.find(db, rs.JOB_GRANTS, job=NON_PERSON_CUSTODY_JOB, principal=principal,
+                       state=_ACTIVE):
         revoke_job_grant(db, row.grant_id, operator, f"split-activated:{principal}")
         n += 1
     return n
@@ -1443,8 +1394,7 @@ def operator_job_grant(db: Session, *, job: str, hours: int, collections: list,
 
 
 def revoke_job_grant(db: Session, grant_id: str, operator_id: str, ref: str) -> Optional[dict]:
-    from origin.models.authority_ledger import AuthorityJobGrant
-    row = db.get(AuthorityJobGrant, grant_id)
+    row = rs.get(db, rs.JOB_GRANTS, grant_id)
     if row is None:
         raise EntryRefused("no such job grant", 404)
     v = job_grant_view(row)
@@ -1466,9 +1416,7 @@ def retire_root(db: Session, principal_id: str, operator_id: str, ref: str) -> l
     if pinned and str(pinned) == principal_id:
         raise EntryRefused("this is the pinned Authorities collection; re-pin first", 409)
     # Its planted denies go first, by the operator's settling, then its live allow grants.
-    for g in db.query(AuthorityGrant).filter(AuthorityGrant.resource_id == principal_id,
-                                             AuthorityGrant.state == "active",
-                                             AuthorityGrant.effect == "deny").all():
+    for g in rs.find(db, rs.GRANTS, resource_id=principal_id, state="active", effect="deny"):
         cur = _grant_of(g)
         receipts.append(append(db, {
             "kind": "grant", "grant_id": cur.id, "grantee_id": cur.grantee_id,
@@ -1476,9 +1424,7 @@ def retire_root(db: Session, principal_id: str, operator_id: str, ref: str) -> l
             "actions": sorted(cur.actions), "effect": "deny", "state": "retired",
             "expires_at": cur.expires_at, "target": None, "max_claims": None},
             actor=actor, submitted_jti=f"console:{ref}", retiring=principal_id))
-    for g in db.query(AuthorityGrant).filter(AuthorityGrant.resource_id == principal_id,
-                                             AuthorityGrant.state == "active",
-                                             AuthorityGrant.effect == "allow").all():
+    for g in rs.find(db, rs.GRANTS, resource_id=principal_id, state="active", effect="allow"):
         cur = _grant_of(g)
         receipts.append(append(db, {
             "kind": "grant", "grant_id": cur.id, "grantee_id": cur.grantee_id,
@@ -1488,8 +1434,8 @@ def retire_root(db: Session, principal_id: str, operator_id: str, ref: str) -> l
             "target": ({"kind": cur.target_kind, "digest": cur.target_digest}
                        if cur.target_kind else None),
             "max_claims": cur.max_claims}, actor=actor, submitted_jti=f"console:{ref}"))
-    edges = (db.query(AuthorityEdge).filter((AuthorityEdge.src == principal_id)
-                                            | (AuthorityEdge.dst == principal_id)).all())
+    edges = list({(e.src, e.dst): e for e in (rs.find(db, rs.EDGES, src=principal_id)
+                                              + rs.find(db, rs.EDGES, dst=principal_id))}.values())
     for e in edges:
         receipts.append(append(db, {"kind": "edge.remove", "src": e.src, "dst": e.dst},
                                actor=actor, submitted_jti=f"console:{ref}"))
@@ -1519,7 +1465,7 @@ def resolve_unconfirmed(db: Session, seq: int, decision: str, operator_id: str,
     """The operator settles an unconfirmed entry: `withdraw` appends the narrowing inverse as the
     operator's entry; `keep` records that the write is to stand. Either way the entry is marked
     resolved, so Mantle's due withdrawal of it clears (410)."""
-    row = db.get(AuthorityEntry, int(seq))
+    row = ledger_store.entry(db, seq)
     if row is None or row.confirmed or row.resolved_by:
         raise EntryRefused(f"entry {seq} is not pending", 409)
     receipt = None
@@ -1532,15 +1478,15 @@ def resolve_unconfirmed(db: Session, seq: int, decision: str, operator_id: str,
             receipt = revoke_entry(db, seq, operator_id, ref)
     elif decision != "keep":
         raise EntryRefused("decision is withdraw or keep", 400)
-    row = db.get(AuthorityEntry, int(seq))
-    row.resolved_by, row.resolved_at = operator_id, datetime.now(timezone.utc)
+    row = ledger_store.entry(db, seq)
+    ledger_store.mark(db, row, resolved_by=operator_id, resolved_at=datetime.now(timezone.utc))
     db.commit()
     return {"seq": int(seq), "decision": decision, "receipt": receipt}
 
 
 def _withdraw_deny(db: Session, row, b: dict, operator_id: str, ref: str) -> Optional[dict]:
     """An unconfirmed deny (its write never committed at Mantle), withdrawn by the operator."""
-    cur = db.get(AuthorityGrant, b["grant_id"])
+    cur = rs.get(db, rs.GRANTS, b["grant_id"])
     if cur is None or cur.seq != row.seq:
         return None
     return append(db, {**b, "state": "retired"}, actor=Actor(operator_id, "operator", ref),
@@ -1581,7 +1527,7 @@ def _decide_background(db: Session, ctx: Context, b: dict) -> Optional[str]:
             return None
         raise EntryRefused("a background delegation makes no change of its own; it only "
                            "re-submits what was already decided")
-    row = db.get(AuthorityEntry, int(ctx.compensates))
+    row = ledger_store.entry(db, ctx.compensates)
     orig = json.loads(row.body) if row is not None else {}
     if row is None or row.kind != "edge.add" or orig.get("origin"):
         raise EntryRefused("a background delegation re-submits only the withdrawal of a "
@@ -1674,8 +1620,8 @@ def grant_definitions_publisher(db: Session, ref: str) -> list:
 # -- applying an entry to the replica ------------------------------------------------------------
 
 def _node(db: Session, node_id: str, created_by: str, seq: int) -> None:
-    if db.get(AuthorityNode, node_id) is None:
-        db.add(AuthorityNode(node_id=node_id, created_by=created_by, seq=seq, member=False))
+    if rs.get(db, rs.NODES, node_id) is None:
+        rs.put(db, rs.NODES(node_id=node_id, created_by=created_by, seq=seq, member=False))
         db.flush()
 
 
@@ -1684,13 +1630,14 @@ def _unmake(db: Session, node_id: str, withdrawn: int) -> None:
     entry made it, else no member. A node left a member with no creation edge reads as deleted
     (`Reach.gone`), and a deleted node takes no edge, so a create that lost a race at Mantle could
     never be made again under the same id."""
-    node = db.get(AuthorityNode, node_id)
+    node = rs.get(db, rs.NODES, node_id)
     if node is None:
         return
     if node.seq == withdrawn:
-        db.delete(node)
+        rs.remove(db, node)
     else:
         node.member = False
+        rs.put(db, node)
     db.flush()
 
 
@@ -1833,10 +1780,8 @@ def collection_admins(db: Session, collection_id: str) -> list:
 
     rc = reach(db)
     out = []
-    for g in db.query(AuthorityGrant).filter(AuthorityGrant.resource_id == collection_id,
-                                             AuthorityGrant.state == _ACTIVE,
-                                             AuthorityGrant.effect == "allow",
-                                             AuthorityGrant.grantee_type == "user"):
+    for g in rs.find(db, rs.GRANTS, resource_id=collection_id, state=_ACTIVE, effect="allow",
+                     grantee_type="user"):
         if "admin" in (g.actions or "").split(",") and unexpired(g.expires_at) \
                 and rc.r.is_person(g.grantee_id) and g.grantee_id not in out:
             out.append(g.grantee_id)
@@ -1885,11 +1830,10 @@ def _apply(db: Session, b: dict, seq: int, ctx: Context) -> None:
     if kind == "grant":
         if ctx.bootstrap:
             _node(db, b["resource_id"], "", seq)
-        row = db.get(AuthorityGrant, b["grant_id"])
+        row = rs.get(db, rs.GRANTS, b["grant_id"])
         if row is None:
-            row = AuthorityGrant(grant_id=b["grant_id"], created_by=creator,
-                                 claimed_from=ctx.claimed_from)
-            db.add(row)
+            row = rs.put(db, rs.GRANTS(grant_id=b["grant_id"], created_by=creator,
+                                       claimed_from=ctx.claimed_from))
         row.grantee_id, row.grantee_type = b["grantee_id"], b["grantee_type"]
         row.resource_id, row.actions = b["resource_id"], ",".join(b["actions"])
         row.effect, row.state, row.expires_at = b["effect"], b["state"], b["expires_at"]
@@ -1898,6 +1842,7 @@ def _apply(db: Session, b: dict, seq: int, ctx: Context) -> None:
         row.max_claims = b.get("max_claims")
         row.name = b.get("name")
         row.seq = seq
+        rs.put(db, row)
     elif kind == "edge.add":
         if ctx.bootstrap:
             _node(db, b["src"], "", seq)
@@ -1905,91 +1850,92 @@ def _apply(db: Session, b: dict, seq: int, ctx: Context) -> None:
         elif b["origin"]:
             _node(db, b["dst"], creator, seq)            # its creation
         if b["origin"]:
-            db.get(AuthorityNode, b["dst"]).member = True
-        row = db.get(AuthorityEdge, (b["src"], b["dst"]))
+            made = rs.get(db, rs.NODES, b["dst"])
+            made.member = True
+            rs.put(db, made)
+        row = rs.get(db, rs.EDGES, (b["src"], b["dst"]))
         if row is not None and row.origin and not b["origin"] and ctx.compensates is None:
             # A demotion (an older Origin took one; this one refuses it, review 30) deleted its
             # member as a removal does: charged the same way, as `replay` and 0029 charge it.
             _charge(db, b["src"], seq)
         if row is None:
-            row = AuthorityEdge(src=b["src"], dst=b["dst"], added_by=creator)
-            db.add(row)
+            row = rs.put(db, rs.EDGES(src=b["src"], dst=b["dst"], added_by=creator))
         row.origin = b["origin"]
         row.propagate = None if b["propagate"] is None else json.dumps(b["propagate"])
         row.seq = seq
+        rs.put(db, row)
     elif kind == "edge.remove":
-        row = db.get(AuthorityEdge, (b["src"], b["dst"]))
+        row = rs.get(db, rs.EDGES, (b["src"], b["dst"]))
         if row is not None:
             if row.origin and ctx.compensates is None:
                 # A node under a root goes (review 29, M1): its root's master key opens for its own
                 # principal alone, for good. The withdrawal of a creation whose write never
                 # committed removes nothing of the root, and charges nothing (review 31).
                 _charge(db, b["src"], seq)
-            db.delete(row)
+            rs.remove(db, row)
             if row.origin and ctx.compensates is not None:
                 _unmake(db, b["dst"], int(ctx.compensates))
     elif kind == "root.confirm_empty":
-        node = db.get(AuthorityNode, b["principal_id"])
+        node = rs.get(db, rs.NODES, b["principal_id"])
         if node is not None:
             node.confirmed_empty_seq = seq
+            rs.put(db, node)
     elif kind == "drop_key":
         return                              # retired: an old entry applies nothing
     elif kind == "link":
         return                              # no reach: the person's identities record it
     elif kind == "job_grant":
-        from origin.models.authority_ledger import AuthorityJobGrant
-        row = db.get(AuthorityJobGrant, b["grant_id"])
+        row = rs.get(db, rs.JOB_GRANTS, b["grant_id"])
         if row is None:
-            row = AuthorityJobGrant(grant_id=b["grant_id"], created_by=creator)
-            db.add(row)
+            row = rs.put(db, rs.JOB_GRANTS(grant_id=b["grant_id"], created_by=creator))
         row.job, row.principal = b["job"], b["principal"]
         row.collections, row.expires_at = json.dumps(b["collections"]), b["expires_at"]
         row.reach = json.dumps(b["reach"]) if b.get("reach") else None
         row.actions = json.dumps(b["actions"]) if b.get("actions") else None
         row.state, row.seq = b["state"], seq
+        rs.put(db, row)
         if row.state != _ACTIVE and is_agent_window_job(row.job):
             # An agent window's grant ends: every approval made under it ends with it (FR-032).
             from origin.services.agent_sessions import revoke_approvals
             revoke_approvals(db, grant_id=row.grant_id)
     elif kind == "key":
-        from origin.models.authority_ledger import AuthorityKey
-        row = db.get(AuthorityKey, b["grant_id"])
+        row = rs.get(db, rs.KEYS, b["grant_id"])
         if row is None:
-            row = AuthorityKey(grant_id=b["grant_id"], created_by=creator)
-            db.add(row)
+            row = rs.put(db, rs.KEYS(grant_id=b["grant_id"], created_by=creator))
         row.token_hash, row.hint, row.name = b["token_hash"], b["hint"], b["name"]
         row.agent, row.expires_at = b.get("agent"), b["expires_at"]
         row.state, row.seq = b["state"], seq
+        rs.put(db, row)
     elif kind == "root.retire":
-        for model in (AuthorityRoot, AuthorityNode):
-            row = db.get(model, b["principal_id"])
+        for table in (rs.ROOTS, rs.NODES):
+            row = rs.get(db, table, b["principal_id"])
             if row is not None:
-                db.delete(row)
+                rs.remove(db, row)
         db.flush()
     else:
         _node(db, b["principal_id"], creator, seq)
-        db.add(AuthorityRoot(principal_id=b["principal_id"], root_id=b["root_id"],
-                             registered_by=creator, seq=seq))
+        rs.put(db, rs.ROOTS(principal_id=b["principal_id"], root_id=b["root_id"],
+                            registered_by=creator, seq=seq))
 
 
 def _charge(db: Session, src: str, seq: int) -> None:
     """Charge the root `src` sits under now with entry `seq`'s removal of a part of it."""
-    node = db.get(AuthorityNode, Reach(SqlReplica(db)).root_of(src))
+    node = rs.get(db, rs.NODES, Reach(SqlReplica(db)).root_of(src))
     if node is not None:
         node.part_removed_seq = seq
+        rs.put(db, node)
 
 
 def _last_seq_for(db: Session, b: dict) -> Optional[int]:
     kind = b["kind"]
     if kind == "grant":
-        row = db.get(AuthorityGrant, b["grant_id"])
+        row = rs.get(db, rs.GRANTS, b["grant_id"])
     elif kind == "edge.add":
-        row = db.get(AuthorityEdge, (b["src"], b["dst"]))
+        row = rs.get(db, rs.EDGES, (b["src"], b["dst"]))
     elif kind == "root":
-        row = db.get(AuthorityRoot, b["principal_id"])
+        row = rs.get(db, rs.ROOTS, b["principal_id"])
     elif kind == "job_grant":
-        from origin.models.authority_ledger import AuthorityJobGrant
-        row = db.get(AuthorityJobGrant, b["grant_id"])
+        row = rs.get(db, rs.JOB_GRANTS, b["grant_id"])
     elif kind == "link":
         row = _last_link(db, b["provider"], b["subject"])
     else:
@@ -2045,11 +1991,11 @@ def verify_cosignature(digest: str, signature: str, public_pem: str) -> bool:
 
 
 def head(db: Session) -> Tuple[int, str]:
-    row = db.query(AuthorityEntry).order_by(AuthorityEntry.seq.desc()).first()
+    row = ledger_store.newest(db)
     return (row.seq, row.entry_hash) if row else (0, GENESIS)
 
 
-def _receipt(row: AuthorityEntry, outcome: str) -> dict:
+def _receipt(row: ledger_store.Entry, outcome: str) -> dict:
     """The receipt, with the ledger's head at answer time (`head_seq`), which Mantle records
     and checks never goes backwards."""
     from sqlalchemy.orm import object_session
@@ -2076,11 +2022,10 @@ def key_actor(db: Session, token: str) -> Actor:
     it may change is what its members reach, each bounded by what the key's issuer holds now and
     by the issuer's denies (`Reach.grants`). A key Origin never minted is not
     a credential it recognises (401); a revoked or ended one is refused (403)."""
-    from origin.models.authority_ledger import AuthorityKey
     from prism.trust.rules import GRANT_KEY
 
     digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
-    row = db.query(AuthorityKey).filter(AuthorityKey.token_hash == digest).first()
+    row = rs.first(db, rs.KEYS, token_hash=digest)
     if row is None:
         raise EntryRefused("a grant key Origin did not mint changes nothing here; mint it at "
                            "Origin's own page", 401)
@@ -2117,7 +2062,7 @@ def append(db: Session, body: dict, *, actor: Actor, submitted_jti: str = "",
             b = ctx.restored                  # what is appended is the row's prior state
         if why is None:
             seq = _last_seq_for(db, b)
-            row = db.get(AuthorityEntry, seq) if seq else None
+            row = ledger_store.entry(db, seq)
             if row is None:
                 return {"outcome": "unchanged", "seq": None, "batch": batch}
             return {**_receipt(row, "unchanged"), "batch": batch}
@@ -2129,7 +2074,7 @@ def append(db: Session, body: dict, *, actor: Actor, submitted_jti: str = "",
                             bootstrap=bootstrap, compensates=compensates, kid=kid,
                             claimed_from=ctx.claimed_from)
         signature = cosign(db, digest)
-        row = AuthorityEntry(seq=seq, kind=b["kind"], body=canonical(b), actor=actor.subject,
+        row = ledger_store.Entry(seq=seq, kind=b["kind"], body=canonical(b), actor=actor.subject,
                              credential_kind=actor.kind, credential_ref=actor.ref,
                              bootstrap=bool(bootstrap), compensates=compensates,
                              claimed_from=ctx.claimed_from, submitted_jti=submitted_jti or "", body_sha256=body_digest(b),
@@ -2141,7 +2086,7 @@ def append(db: Session, body: dict, *, actor: Actor, submitted_jti: str = "",
                              batch=batch, submitted_by=submitted_by,
                              row_key=row_key_of(b["kind"], b), edge_dst=edge_dst_of(b["kind"], b))
         try:
-            db.add(row)
+            ledger_store.add(db, row)
             _apply(db, b, seq, ctx)           # a flush here can meet the seq clash too
             db.commit()
         except IntegrityError:
@@ -2190,7 +2135,7 @@ def _entry_ids(b: dict) -> list:
 
 def seen(db: Session, nid: str) -> bool:
     """Whether an ordinary entry brought `nid` into being here: a bootstrap does not state it."""
-    node = db.get(AuthorityNode, nid)
+    node = rs.get(db, rs.NODES, nid)
     return node is not None and bool(node.created_by)
 
 
@@ -2211,17 +2156,17 @@ def _bootstrap_allowed(db: Session, b: dict, window_ids: Optional[list]) -> None
         if seen(db, nid):
             raise EntryRefused(f"{nid!r} is an id the ledger already holds; a bootstrap states "
                                f"only what it has not seen")
-    grant = db.get(AuthorityGrant, b["grant_id"]) if b["kind"] == "grant" else None
+    grant = rs.get(db, rs.GRANTS, b["grant_id"]) if b["kind"] == "grant" else None
     if grant is not None and grant.created_by:
         raise EntryRefused("a grant the ledger already holds is not restated by a bootstrap")
     if b["kind"] in ("edge.add", "edge.remove"):
-        edge = db.get(AuthorityEdge, (b["src"], b["dst"]))
+        edge = rs.get(db, rs.EDGES, (b["src"], b["dst"]))
         if edge is not None and edge.added_by:
             raise EntryRefused("an edge the ledger already holds is not restated by a bootstrap")
     listed = set(window_ids or ())
     if listed and not set(stated) <= listed:
         raise EntryRefused("a bootstrap window that lists ids states those ids only")
-    ordinary = db.query(AuthorityEntry).filter(AuthorityEntry.bootstrap.is_(False)).first()
+    ordinary = ledger_store.first(db, bootstrap=False)
     if ordinary is not None:
         if not listed:
             raise EntryRefused("the ledger has ordinary entries; a bootstrap is accepted only "
@@ -2329,7 +2274,7 @@ def replay(db: Session) -> MemoryReplica:
     """The replica the ledger alone produces, applied entry by entry."""
     rep = MemoryReplica()
     made: Dict[str, int] = {}                # node -> the entry that made it, for a withdrawal
-    for row in db.query(AuthorityEntry).order_by(AuthorityEntry.seq):
+    for row in ledger_store.entries(db):
         b = json.loads(row.body)
         creator = "" if row.bootstrap else row.actor
         if b["kind"] == "grant":
@@ -2385,15 +2330,15 @@ def replay(db: Session) -> MemoryReplica:
 
 def _tables(db: Session) -> MemoryReplica:
     rep = MemoryReplica()
-    for r in db.query(AuthorityGrant):
+    for r in rs.find(db, rs.GRANTS):
         rep.grants[r.grant_id] = _grant_of(r)
-    for r in db.query(AuthorityEdge):
+    for r in rs.find(db, rs.EDGES):
         rep.edges[(r.src, r.dst)] = {"origin": bool(r.origin),
                                      "propagate": _prop_load(r.propagate), "added_by": r.added_by}
-    for r in db.query(AuthorityNode):
+    for r in rs.find(db, rs.NODES):
         rep.nodes[r.node_id] = _node_view(r.created_by, r.member, r.part_removed_seq,
                                           r.confirmed_empty_seq)
-    for r in db.query(AuthorityRoot):
+    for r in rs.find(db, rs.ROOTS):
         rep.roots[r.principal_id] = {"root_id": r.root_id, "registered_by": r.registered_by}
     return rep
 
@@ -2406,7 +2351,7 @@ def verify_chain(db: Session) -> Tuple[bool, str]:
     fault>)`."""
     keys = _signing_keys(db)
     prev, n = GENESIS, 0
-    for row in db.query(AuthorityEntry).order_by(AuthorityEntry.seq):
+    for row in ledger_store.entries(db):
         n += 1
         if row.seq != n:
             return False, f"a gap before entry {row.seq}"

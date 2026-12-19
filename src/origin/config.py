@@ -260,7 +260,8 @@ NARROW_AUDIENCES_MALFORMED = False
 def _default_narrow_audiences() -> dict:
     # `relay`: the desktop relay a person connects in their session (review 23), never their
     # platform token.
-    out = {"ember": ["ember:memory", "ember:read"], "relay": ["relay:host"]}
+    # `mantle`: a native client's sign-in narrowed to Mantle's home routes (`NARROW_CLIENTS`).
+    out = {"ember": ["ember:memory", "ember:read"], "relay": ["relay:host"], "mantle": ["mantle:home"]}
     for p in PERSONA_AUDIENCES:
         out[p] = [f"persona:{p}"]
     return out
@@ -365,6 +366,35 @@ def _narrow_facets_from_env() -> list:
 
 #: Facet origins a sign-in delivered there is narrowed to (`auth_service.narrow_audiences`).
 NARROW_FACETS: list = _narrow_facets_from_env()
+#: Set when `NARROW_CLIENTS` does not parse as `{client_id: audience}`: then no client is mapped.
+NARROW_CLIENTS_MALFORMED = False
+
+
+def _narrow_clients_from_env() -> dict:
+    """`NARROW_CLIENTS` as `{client_id: audience}`: the first-party native clients whose sign-in
+    is narrowed to that audience, whatever redirect it is delivered to (`auth_service.
+    facet_narrowing`). Unset: none. Malformed: none, and `NARROW_CLIENTS_MALFORMED` says so."""
+    import json as _json
+    global NARROW_CLIENTS_MALFORMED
+    NARROW_CLIENTS_MALFORMED = False
+    raw = os.getenv("NARROW_CLIENTS", "").strip()
+    if not raw:
+        return {}
+    try:
+        parsed = _json.loads(raw)
+    except ValueError:
+        parsed = None
+    if not isinstance(parsed, dict) or not all(
+            isinstance(k, str) and k and isinstance(v, str) and v for k, v in parsed.items()):
+        NARROW_CLIENTS_MALFORMED = True
+        logging.getLogger(__name__).error(
+            "NARROW_CLIENTS is malformed (%r): no client sign-in is narrowed", raw[:80])
+        return {}
+    return dict(parsed)
+
+
+#: The native clients whose sign-in is narrowed to one audience (`auth_service.client_audience`).
+NARROW_CLIENTS: dict = _narrow_clients_from_env()
 #: After this ISO time, a refresh token with no `jti` (issued before rotation) is refused.
 REFRESH_LEGACY_CUTOFF: str = os.getenv("REFRESH_LEGACY_CUTOFF", "")
 # `APP_URI` is where a signed-in person continues to from Origin's own pages — the account page's

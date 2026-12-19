@@ -129,8 +129,8 @@ def _spend(db: Session, key: str, exp: float) -> None:
 
 
 def _live_window_grant(db: Session, grant_id: str, person: Optional[str] = None):
-    from origin.models.authority_ledger import AuthorityJobGrant
-    row = db.get(AuthorityJobGrant, str(grant_id or ""))
+    from origin.services import replica_store as rs
+    row = rs.get(db, rs.JOB_GRANTS, str(grant_id or ""))
     if (row is None or row.state != "active" or not authority_ledger.is_agent_window_job(row.job)
             or (person is not None and row.principal != person)):
         raise Refused("no live agent window grant", 403)
@@ -143,10 +143,9 @@ def _live_window_grant(db: Session, grant_id: str, person: Optional[str] = None)
 def _window_grant_of(db: Session, window_jkt: str):
     """The live grant the person made for this window's key, found by its job when the ask names
     none: a CLI opens the job-grant page for `agent.window.<jkt>` and then asks with the key."""
-    from origin.models.authority_ledger import AuthorityJobGrant
-    rows = (db.query(AuthorityJobGrant)
-            .filter(AuthorityJobGrant.job == authority_ledger.AGENT_WINDOW_PREFIX + window_jkt,
-                    AuthorityJobGrant.state == "active").all())
+    from origin.services import replica_store as rs
+    rows = rs.find(db, rs.JOB_GRANTS, job=authority_ledger.AGENT_WINDOW_PREFIX + window_jkt,
+                   state="active")
     live = []
     for row in rows:
         ends = authority_ledger.parse_time(row.expires_at)

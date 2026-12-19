@@ -260,11 +260,10 @@ def ledger_feed(request: Request, after: int = 0, db: Session = Depends(get_db),
     every kid on the page (`keys`). Mantle applies what it did not submit itself from here: the
     operator's revocations and withdrawals, and every authority change made in a person's Origin
     session (review 12)."""
-    from origin.models.authority_ledger import AuthorityEntry
+    from origin.services import ledger_store
 
     bound_call(request, db, path=f"{_PREFIX}/feed", claims_must={})
-    rows = (db.query(AuthorityEntry).filter(AuthorityEntry.seq > int(after))
-            .order_by(AuthorityEntry.seq).limit(FEED_PAGE).all())
+    rows = ledger_store.entries(db, after=int(after), limit=FEED_PAGE)
     keys = authority_ledger._signing_keys(db)
     return {"entries": [{"seq": r.seq, "kind": r.kind, "body": json.loads(r.body),
                          "actor": r.actor, "credential_kind": r.credential_kind,
@@ -275,6 +274,18 @@ def ledger_feed(request: Request, after: int = 0, db: Session = Depends(get_db),
                         for r in rows],
             "keys": {r.kid: keys[r.kid] for r in rows if r.kid in keys},
             "head": authority_ledger.head(db)[0]}
+
+
+@authority_router.get("/entries/unconfirmed")
+def own_unconfirmed(request: Request, db: Session = Depends(get_db),
+                    auth: AuthContext = Depends(_require_mantle)):
+    """The calling service's own entries that are neither confirmed nor resolved, oldest first:
+    each `seq`, `kind`, `row_key`, `entry_hash` and `created_time`. The caller reconciles its
+    writes against these rather than keeping a table of its own; another submitter's entries,
+    and the operator's view of all of them (`/authority-ledger/unconfirmed`), are not answered
+    here."""
+    bound_call(request, db, path=f"{_PREFIX}/entries/unconfirmed", claims_must={})
+    return {"entries": authority_ledger.unconfirmed_of(db, auth.principal_id)}
 
 
 @authority_router.post("/seed-done")
@@ -331,12 +342,11 @@ def _is_person(db: Session, subject: str) -> bool:
 
 def _person_admins(db: Session, authority_id: str) -> set:
     """The people holding a live, unexpired allow grant carrying Admin on `authority_id`."""
-    from origin.models.authority_ledger import AuthorityGrant
+    from origin.services import replica_store as rs
     from origin.services.authority_reach import unexpired
 
-    return {g.grantee_id for g in db.query(AuthorityGrant).filter(
-        AuthorityGrant.resource_id == authority_id, AuthorityGrant.state == "active",
-        AuthorityGrant.effect == "allow", AuthorityGrant.grantee_type == "user")
+    return {g.grantee_id for g in rs.find(db, rs.GRANTS, resource_id=authority_id, state="active",
+                                          effect="allow", grantee_type="user")
         if "admin" in (g.actions or "").split(",") and unexpired(g.expires_at)
         and _is_person(db, g.grantee_id)}
 

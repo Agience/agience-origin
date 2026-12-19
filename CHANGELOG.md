@@ -5,6 +5,12 @@ All notable changes to `agience-origin` are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.8] - 2026-12-18
+
+### Added
+- `GET /internal/authority/entries/unconfirmed` answers a submitting service its own authority entries that are neither confirmed nor resolved, oldest first (`seq`, `kind`, `row_key`, `entry_hash`, `created_time`), so it reconciles its writes against them.
+- `POST /auth/me/authority/invites/claimed/names` gives, for the person ids asked after (at most 200), the display name, else the verified address, of each who claimed an invite the caller made, core and ledger invites alike, so the share dialog names a member who joined by an invite.
+
 ## [0.3.7] - 2026-12-12
 
 ### Added

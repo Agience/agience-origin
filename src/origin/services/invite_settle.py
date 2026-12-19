@@ -28,8 +28,8 @@ def record_read_id(invite_id: str) -> str:
 
 
 def claims_of(db: Session, invite_id: str) -> int:
-    from origin.models.authority_ledger import AuthorityGrant
-    return db.query(AuthorityGrant).filter(AuthorityGrant.claimed_from == invite_id).count()
+    from origin.services import replica_store as rs
+    return rs.count(db, rs.GRANTS, claimed_from=invite_id)
 
 
 def pending(g, claims: int) -> bool:
@@ -52,13 +52,14 @@ def pending(g, claims: int) -> bool:
 
 def forget_addresses(db: Session, *grant_ids: str) -> None:
     """Delete the stored address of each named invite that is no longer pending."""
-    from origin.models.authority_ledger import AuthorityGrant, InviteAddress
+    from origin.models.authority_ledger import InviteAddress
+    from origin.services import replica_store as rs
     gone = False
     for gid in grant_ids:
         row = db.get(InviteAddress, gid)
         if row is None:
             continue
-        g = db.get(AuthorityGrant, gid)
+        g = rs.get(db, rs.GRANTS, gid)
         if g is None or not pending(g, claims_of(db, gid)):
             db.delete(row)
             gone = True
@@ -69,9 +70,9 @@ def forget_addresses(db: Session, *grant_ids: str) -> None:
 def retire_record_read(db: Session, person: str, invite_id: str) -> None:
     """The invitee's read of the invite's record, revoked as `person`: the invitee (their own
     grant) or the inviter (admin on the record) may; anyone else leaves it for them."""
-    from origin.models.authority_ledger import AuthorityGrant
     from origin.services import authority_ledger
-    row = db.get(AuthorityGrant, record_read_id(invite_id))
+    from origin.services import replica_store as rs
+    row = rs.get(db, rs.GRANTS, record_read_id(invite_id))
     if row is None or row.state != "active":
         return
     entry = {"kind": "grant", "grant_id": row.grant_id, "grantee_id": row.grantee_id,
@@ -102,8 +103,8 @@ def invite_of(entry: dict, claimed_from) -> tuple:
 def settle(db: Session, person: str, invite_id: str, claimed: bool = False) -> None:
     """After an entry on `invite_id` commits: its record's read revoked as `person` when it is
     claimed or no longer pending, and its address deleted when it is no longer pending."""
-    from origin.models.authority_ledger import AuthorityGrant
-    g = db.get(AuthorityGrant, invite_id)
+    from origin.services import replica_store as rs
+    g = rs.get(db, rs.GRANTS, invite_id)
     if g is None:
         return
     if claimed or not pending(g, claims_of(db, invite_id)):

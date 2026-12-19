@@ -248,16 +248,18 @@ def test_registration_is_not_a_client_configuration_endpoint(db_client, monkeypa
 # ---------------------------------------------------------------------------
 def test_a_listed_loopback_callback_registers_on_any_port(db_client, monkeypatch):
     """Where an MCP client's callback lands: a loopback listener on an ephemeral port. A listed
-    loopback URI admits any port (RFC 8252 §7.3), and nothing else about it varies."""
+    loopback IP URI admits any port (RFC 8252 §7.3), and nothing else about it varies; the name
+    localhost is matched whole (§8.3)."""
     from origin import config
 
     _enable(monkeypatch)
     monkeypatch.setattr(config, "CLIENT_REGISTRATION_REDIRECT_URIS",
                         ["http://127.0.0.1/cb", "http://localhost/cb"])
-    for uri in ("http://127.0.0.1:1/cb", "http://localhost:65535/cb"):
+    for uri in ("http://127.0.0.1:1/cb", "http://127.0.0.1:65535/cb", "http://localhost/cb"):
         resp = _register(db_client, body={"redirect_uris": [uri]})
         assert resp.status_code == 201, f"{uri} was refused: {resp.text}"
-    for uri in ("http://127.0.0.1:1/other", "http://[::1]:1/cb", "http://LOCALHOST:1/cb"):
+    for uri in ("http://127.0.0.1:1/other", "http://[::1]:1/cb", "http://LOCALHOST:1/cb",
+                "http://localhost:65535/cb"):
         assert _register(db_client, body={"redirect_uris": [uri]}).status_code == 400, uri
 
 
