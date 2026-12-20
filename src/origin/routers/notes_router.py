@@ -74,6 +74,8 @@ def read_request(req_id: str, auth: AuthContext = Depends(get_auth),
     req = notes.get_request(db, req_id)
     if req is None or not notes.can_see(db, account, req):
         raise HTTPException(status_code=404, detail="no such request")
+    from origin.services import approval_artifacts
+    req = approval_artifacts.settle(db, req)
     return JSONResponse(notes.request_view(db, req), headers={"Cache-Control": "no-store"})
 
 
@@ -172,6 +174,8 @@ def decide(body: Decision, request: Request, db: Session = Depends(get_db)):
             raise HTTPException(status_code=422, detail="approve or decline")
     except notes.NoteRefused as e:
         return _refused(e)
+    from origin.services import approval_artifacts
+    approval_artifacts.mark(db, req, row.person_id)
     return JSONResponse(_page_view(db, row, req), headers={"Cache-Control": "no-store"})
 
 

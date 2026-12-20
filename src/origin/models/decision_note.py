@@ -52,6 +52,9 @@ class DecisionRequest(Base):
     note_jti = Column(String(64), nullable=True)
     #: The workspace or collection the request is filed against; its admins approve it.
     resource_id = Column(String(64), nullable=True, index=True)
+    #: The approval artifact each approver's Inbox holds for it: {person id: artifact id}
+    #: (services.approval_artifacts).
+    filed = Column(JSON, nullable=True)
 
 
 class DecisionNote(Base):

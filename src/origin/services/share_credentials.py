@@ -106,12 +106,18 @@ class VerifiedCredential:
     reach: tuple = ()
 
 
-#: Ember's narrowed delegation acts, as an acting credential, for these scopes only:
-#: what each may do is the ledger's (`authority_ledger._decide_narrowed`), the reach
-#: verdict's (`authority_router.reach_for_action`) and the first-share rule's to say, and none of
-#: them ever releases a content key.
-NARROWED_AUDIENCE = "ember"
-NARROWED_SCOPES = frozenset({"ember:memory", "ember:read"})
+#: The narrowing clients whose delegation acts, as an acting credential, for a person, by the
+#: client the delegation names as its actor, each for its own scopes only: Ember, and mantle-login
+#: (a native client's sign-in narrowed to Mantle's home routes, enrolling the person's home node).
+#: What each scope may do is the ledger's (`authority_ledger._decide_narrowed`), the reach
+#: verdict's (`authority_router.reach_for_action`) and the share routes' to say
+#: (`narrowed_on_own_key`).
+NARROWED_CLIENTS = {"ember": frozenset({"ember:memory", "ember:read"}),
+                    "mantle": frozenset({"mantle:home"})}
+#: The scopes whose delegation stores, activates and releases the share of its own person's
+#: master key, and no other: enrolling a home node mints that key where none exists and exports
+#: it (one master key on every node). Ember's scopes never touch a share.
+OWN_KEY_SCOPES = frozenset({"mantle:home"})
 #: A narrowed delegation's life, with a few seconds for clocks.
 MAX_NARROWED_TTL = 300 + 5
 
@@ -184,12 +190,12 @@ def verify_share_credential(db: Session, token: str) -> VerifiedCredential:
         if actor.startswith(SERVER_PREFIX):
             raise CredentialRefused("a persona's server delegation is not an acting credential")
         scope = payload.get("scope")
-        # Ember's narrowed delegation, addressed to Ember, or Origin's exchange of it addressed to
-        # Mantle (review 21, F6), which is what Ember now calls Mantle on.
-        if (payload.get("act") or {}).get("sub") == NARROWED_AUDIENCE and (
-                aud == NARROWED_AUDIENCE
-                or (aud == "mantle" and payload.get("narrowed") is True)):
-            return _verify_narrowed(db, token, payload, subject)
+        # A narrowing client's delegation, as Origin narrows it (`narrowed`), addressed to that
+        # client or to Mantle (Origin's exchange of Ember's, review 21, F6, which is what Ember
+        # calls Mantle on). A person's unnarrowed delegation to Mantle names Mantle as its actor
+        # too, and is verified below as the person's.
+        if actor in NARROWED_CLIENTS and payload.get("narrowed") is True and aud in (actor, "mantle"):
+            return _verify_narrowed(db, token, payload, subject, NARROWED_CLIENTS[actor])
         if scope is None:
             if aud not in _delegation_audiences():
                 raise CredentialRefused("a delegation addressed to another service")
@@ -219,12 +225,14 @@ def verify_share_credential(db: Session, token: str) -> VerifiedCredential:
     raise CredentialRefused(f"a {ptype} token is not an acting credential")
 
 
-def _verify_narrowed(db: Session, token: str, payload: dict, subject: str) -> VerifiedCredential:
-    """Ember's narrowed delegation for a person: its own scopes, minutes long, for a live person.
-    It never opens a key: the share routes refuse kind `narrowed` outright."""
+def _verify_narrowed(db: Session, token: str, payload: dict, subject: str,
+                     allowed: frozenset) -> VerifiedCredential:
+    """A narrowing client's delegation for a person: its client's own scopes, minutes long, for a
+    live person. It opens a key only as `narrowed_on_own_key` says."""
     scopes = tuple(sorted(set(str(payload.get("scope") or "").split())))
-    if not scopes or not set(scopes) <= NARROWED_SCOPES:
-        raise CredentialRefused("a narrowed delegation carrying scopes Ember's acts do not name")
+    if not scopes or not set(scopes) <= allowed:
+        raise CredentialRefused("a narrowed delegation carrying scopes its client's acts do not "
+                                "name")
     if not short_lived(payload, MAX_NARROWED_TTL):
         raise CredentialRefused(
             f"a narrowed delegation not issued now or living over {MAX_NARROWED_TTL}s")
@@ -336,6 +344,13 @@ def revoke_delegation(db: Session, jti: str) -> bool:
         row.revoked_at = _now()
         db.commit()
     return True
+
+
+def narrowed_on_own_key(cred: VerifiedCredential, principal_id: str) -> bool:
+    """Does narrowed delegation `cred` act on the share of its own person's master key under a
+    scope that may (`OWN_KEY_SCOPES`)? Every other narrowed act on a share is refused."""
+    return (cred.kind == "narrowed" and cred.subject == str(principal_id)
+            and bool(set(cred.scopes) & OWN_KEY_SCOPES))
 
 
 def bind_to_principal(cred: VerifiedCredential, principal_id: str) -> None:

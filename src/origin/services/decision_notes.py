@@ -3,8 +3,9 @@ and their spends.
 
 An account files a request against a resource (a workspace or collection it can read) with the
 exact fields of what it will do, a level label and an expiry. Origin computes their digest
-(`action_digest`). Whoever holds `update` on that resource, through the ordinary grants, approves
-on Origin's own page; the approval mints one signed note (`decision-note+jwt`) bound to that digest,
+(`action_digest`). Whoever holds `update` on that resource, through the ordinary grants, approves,
+in the approval artifact Origin files in their Inbox (`approval_artifacts`) or on Origin's own page;
+the approval mints one signed note (`decision-note+jwt`) bound to that digest,
 valid until the request's expiry and never longer than `MAX_NOTE_LIFE`. The agent that acts
 spends the note once per action.
 
@@ -199,6 +200,8 @@ def file_request(db: Session, *, filer_id: str, filer_name: str, body: dict) -> 
         req.evidence["filer_digest"] = claimed[:80]
     db.add(req)
     db.commit()
+    from origin.services import approval_artifacts
+    approval_artifacts.file(db, req)
     return req
 
 

@@ -219,9 +219,11 @@ def put_share(principal_id: str, request: Request, body: dict = Body(...),
             raise HTTPException(status_code=403, detail="not stored: Origin's replica does not "
                                 "know this key; its root or collection comes first")
         acting = acting_credential(request, db, f"key share store: principal={principal_id}")
-        if acting.kind == "narrowed":
+        if acting.kind == "narrowed" and not share_credentials.narrowed_on_own_key(acting,
+                                                                                    principal_id):
             # The memory collection is made, and its key stored, by the person's own token at
-            # sign-in; a narrowed delegation stores no key share (review 11).
+            # sign-in; a narrowed delegation stores no key share (review 11) but its own person's
+            # master key's, under a scope that enrols their home node.
             raise HTTPException(status_code=403, detail="not stored: a narrowed delegation "
                                 "stores no key share")
         # Its principal, a subject that may open it, or one holding admin on what it keys (the
@@ -325,7 +327,8 @@ def activate_share(principal_id: str, request: Request, db: Session = Depends(ge
     if row is None:
         raise HTTPException(status_code=404, detail="no share")
     acting = acting_credential(request, db, f"key share activate: principal={principal_id}")
-    if acting.kind == "narrowed":
+    if acting.kind == "narrowed" and not share_credentials.narrowed_on_own_key(acting,
+                                                                                principal_id):
         raise HTTPException(status_code=403, detail="not activated: a narrowed delegation "
                             "activates no share")
     try:
@@ -427,8 +430,10 @@ def get_share(principal_id: str, request: Request,
     rc = authority_ledger.reach(db)
     acting = acting_credential(request, db, f"key share release: principal={principal_id}",
                                job=True, rc=rc)
-    if acting.kind == "narrowed":
-        # Ember acts for a person without ever opening their content.
+    if acting.kind == "narrowed" and not share_credentials.narrowed_on_own_key(acting,
+                                                                                principal_id):
+        # Ember acts for a person without ever opening their content; a home sign-in opens its
+        # own person's master key only.
         logger.warning("key share release refused: principal=%s for=%s (a narrowed delegation)",
                        principal_id, acting.subject)
         raise HTTPException(status_code=403, detail="acting credential refused: a narrowed "

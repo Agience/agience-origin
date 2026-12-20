@@ -190,3 +190,25 @@ def test_the_web_app_renews_the_person_s_own_token_in_their_session_and_never_an
     assert _person_token(c, expect_sub="someone-else").status_code == 409
     c.cookies.clear()
     assert _person_token(c).status_code == 401, "a token was issued with no Origin session"
+
+
+def test_every_token_renewed_in_one_session_names_it_and_another_session_is_another(c):
+    """A token issued in the person's Origin session carries `sid`, the same for every renewal in
+    that session and different in another, so Mantle can tell one sign-in from another of the same
+    person. It is derived from the session and gives nothing that presents it."""
+    from jose import jwt as _jwt
+
+    def sid(r):
+        assert r.status_code == 200, r.text
+        return _jwt.get_unverified_claims(r.json()["access_token"]).get("sid")
+
+    assert _register(c, "dora", APP_PAGE).status_code == 200
+    c.cookies.clear()
+    assert _login(c, "dora", ORIGIN_PAGE).status_code == 200
+    cookie = c.cookies.get(next(iter(c.cookies.keys())))
+    first = sid(_mantle_token(c))
+    assert first and first == sid(_mantle_token(c)) == sid(_person_token(c))
+    assert cookie not in first
+    c.cookies.clear()
+    assert _login(c, "dora", ORIGIN_PAGE).status_code == 200
+    assert sid(_mantle_token(c)) not in (None, first)

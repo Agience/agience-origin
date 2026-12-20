@@ -88,7 +88,7 @@ def test_crystal_reads_no_person_and_mints_no_system_delegation(client, monkeypa
     af.operator(monkeypatch)
     assert client.get(f"/internal/persons/{alice[0]}", headers=_crystal()).status_code == 403
     assert client.post("/internal/system-delegation", headers=_crystal(),
-                       json={"purpose": "platform-mail"}).status_code == 403
+                       json={"purpose": "platform-credential"}).status_code == 403
 
 
 def test_crystal_s_key_stands_for_no_person(client):

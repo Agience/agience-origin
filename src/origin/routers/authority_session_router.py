@@ -140,10 +140,11 @@ def mantle_token(request: Request, body: dict = Body(default={}),
 
     `expect_sub` names the person the web app has signed in. The browser's Origin session may be
     someone else's (another tab signed in at Origin), and the web app must never call Mantle as
-    them: a session for another person answers 409 and issues nothing."""
+    them: a session for another person answers 409 and issues nothing. It carries the session's
+    `sid`, as every token issued in it does, so Mantle tells this sign-in from another."""
     from origin import config
     from origin.db import persons as db_persons
-    from origin.services import auth_service
+    from origin.services import auth_service, origin_session
 
     person_id = _person(request, db)
     expected = (body or {}).get("expect_sub") if isinstance(body, dict) else None
@@ -154,7 +155,8 @@ def mantle_token(request: Request, body: dict = Body(default={}),
     if person is None:
         raise HTTPException(status_code=401, detail="Invalid subject")
     token = auth_service.issue_mantle_token(
-        person, client_id=getattr(config, "PLATFORM_CLIENT_ID", "") or "agience-client")
+        person, client_id=getattr(config, "PLATFORM_CLIENT_ID", "") or "agience-client",
+        sid=origin_session.sid_of(request))
     return {"access_token": token, "token_type": "bearer",
             "expires_in": auth_service.MANTLE_TOKEN_TTL_SECONDS}
 
@@ -176,6 +178,7 @@ def person_token(request: Request, body: dict = Body(default={}),
     from origin.services.auth_service import (access_token_expires_in_seconds, create_jwt_token,
                                               person_token_claims, refuse_if_deactivated,
                                               refuse_if_not_admitted)
+    from origin.services import origin_session
 
     person_id = _person(request, db)
     expected = (body or {}).get("expect_sub") if isinstance(body, dict) else None
@@ -190,6 +193,7 @@ def person_token(request: Request, body: dict = Body(default={}),
     claims = person_token_claims(
         person, client_id=getattr(config, "PLATFORM_CLIENT_ID", "") or "agience-client",
         roles=_compute_roles(str(person.id)))
+    claims["sid"] = origin_session.sid_of(request)
     return {"access_token": create_jwt_token(claims), "token_type": "bearer",
             "expires_in": access_token_expires_in_seconds()}
 
@@ -634,47 +638,6 @@ def _is_uuid(value: str) -> bool:
         return True
     except ValueError:
         return False
-
-
-@authority_session_router.post("/invites/{invite_id}/record")
-def record_invite(invite_id: str, request: Request, body: dict = Body(...),
-                  db: Session = Depends(get_db)):
-    """The artifact recording an invite (FR-004), made readable by the person the invite names, so
-    it shows in their Inbox. Asked by the inviter in their own Origin session, for an artifact they
-    may share. The invitee is found from the address the invite went to, and only when that
-    address belongs to a verified account; the answer is the same either way, so it says nothing
-    about who holds an account. The grant is read alone, and lapses with the invite."""
-    from origin.db import persons as db_persons
-    from origin.models.authority_ledger import InviteAddress
-    from origin.services import authority_ledger
-    from origin.services import replica_store as rs
-
-    person = _person(request, db)
-    inv = _live_invite(db, invite_id)
-    if str(inv.created_by or "") != person:
-        raise HTTPException(status_code=404, detail="no live invite with this id that you made")
-    artifact_id = body.get("artifact_id")
-    if not isinstance(artifact_id, str) or not artifact_id:
-        raise HTTPException(status_code=400, detail="artifact_id is the invite's record")
-    if authority_ledger.reach(db).r.node(artifact_id) is None:
-        raise HTTPException(status_code=409, detail="Origin has not yet seen this artifact; "
-                            "try again shortly")
-    if not _may_share(db, person, artifact_id):
-        raise HTTPException(status_code=403, detail="you hold neither Share nor Admin on this")
-    held = rs.get(db, rs.GRANTS, invite_settle.record_read_id(invite_id))
-    if held is not None:
-        if held.resource_id != artifact_id:
-            raise HTTPException(status_code=409, detail="this invite is recorded already")
-        return {"recorded": True}
-    sent = db.get(InviteAddress, inv.grant_id) if inv.target_kind == "email" else None
-    who = db_persons.get_by_email(db, sent.email) if sent is not None else None
-    if who is not None and who.email_verified and str(who.id) != person:
-        _append(db, person, {"kind": "grant", "grant_id": invite_settle.record_read_id(invite_id),
-                             "grantee_id": str(who.id), "grantee_type": "user",
-                             "resource_id": artifact_id, "actions": ["read"], "effect": "allow",
-                             "state": "active", "expires_at": inv.expires_at, "target": None,
-                             "max_claims": None})
-    return {"recorded": True}
 
 
 @authority_session_router.post("/invite-context")

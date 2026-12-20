@@ -127,7 +127,7 @@ def test_a_persona_is_admitted_to_the_exchange_and_nothing_else(client: TestClie
 
     _as_service(origin_app, "lumen")
     try:
-        resp = client.post("/internal/system-delegation", json={"purpose": "platform-mail"})
+        resp = client.post("/internal/system-delegation", json={"purpose": "platform-credential"})
         assert resp.status_code == 403
     finally:
         origin_app.dependency_overrides.pop(get_auth, None)
@@ -342,14 +342,14 @@ def test_system_delegation_happy_path(client: TestClient, origin_app):
              patch.object(ksi, "get_system_principal_id", return_value="sys-principal-1"), \
              patch.object(auth_router, "origin_auth_service") as svc:
             svc.issue_system_delegation_token.return_value = "minted-sys-jwt"
-            resp = client.post("/internal/system-delegation", json={"purpose": "platform-mail"})
+            resp = client.post("/internal/system-delegation", json={"purpose": "platform-stripe"})
 
         assert resp.status_code == 200, resp.text
         body = resp.json()
-        assert body == {"token": "minted-sys-jwt", "subject_id": "sys-principal-1", "scope": "platform.email.send"}
+        assert body == {"token": "minted-sys-jwt", "subject_id": "sys-principal-1", "scope": "platform.stripe.resolve"}
         _, kwargs = svc.issue_system_delegation_token.call_args
         assert kwargs["actor"] == "agience-server-ophan"   # requesting persona
-        assert kwargs["scope"] == "platform.email.send"
+        assert kwargs["scope"] == "platform.stripe.resolve"
         assert kwargs["audience"] == "mantle"
     finally:
         origin_app.dependency_overrides.pop(get_auth, None)
@@ -357,7 +357,7 @@ def test_system_delegation_happy_path(client: TestClient, origin_app):
 
 def test_iris_signing_as_itself_gets_the_platform_mail_delegation_proven(client: TestClient, origin_app):
     """2026-10-19: platform mail is Iris's operation, and the mail secrets are released only to a
-    persona that proved who it is. Iris, signing with its own key, may ask for the platform-mail
+    persona that proved who it is. Iris, signing with its own key, may ask for the platform-credential
     delegation; it is recorded as the signer. It may ask for no other purpose."""
     from origin.routers import auth_router
     from origin.services.dependencies import get_auth
@@ -367,12 +367,12 @@ def test_iris_signing_as_itself_gets_the_platform_mail_delegation_proven(client:
     try:
         with patch.object(auth_router.platform_settings, "get", return_value="operator-1"),              patch.object(ksi, "get_system_principal_id", return_value="sys-principal-1"),              patch.object(auth_router, "origin_auth_service") as svc:
             svc.issue_system_delegation_token.return_value = "minted-sys-jwt"
-            mail = client.post("/internal/system-delegation", json={"purpose": "platform-mail"})
+            mail = client.post("/internal/system-delegation", json={"purpose": "platform-credential"})
             stripe = client.post("/internal/system-delegation", json={"purpose": "platform-stripe"})
         assert mail.status_code == 200, mail.text
         _, kwargs = svc.issue_system_delegation_token.call_args
         assert kwargs["actor"] == "agience-server-iris" and kwargs["signer"] == "iris"
-        assert stripe.status_code == 403, "Iris carries platform mail and nothing else"
+        assert stripe.status_code == 403, "Iris carries the platform credentials and nothing else"
     finally:
         origin_app.dependency_overrides.pop(get_auth, None)
 
@@ -384,7 +384,7 @@ def test_a_minted_system_delegation_records_its_signer(monkeypatch):
 
     monkeypatch.setattr("origin.service_identity.get_host_id", lambda: "host-1")
     token = auth_service.issue_system_delegation_token(
-        "sys-1", actor="agience-server-iris", signer="iris", scope="platform.email.send", audience="mantle")
+        "sys-1", actor="agience-server-iris", signer="iris", scope="platform.credential.use", audience="mantle")
     assert jose_jwt.get_unverified_claims(token)["act"] == {"sub": "agience-server-iris", "iss": "iris"}
 
 
@@ -408,7 +408,7 @@ def test_system_delegation_rejects_non_platform_caller(client: TestClient, origi
         principal_id="user-123", principal_type="user", user_id="user-123",
     )
     try:
-        resp = client.post("/internal/system-delegation", json={"purpose": "platform-mail"})
+        resp = client.post("/internal/system-delegation", json={"purpose": "platform-credential"})
         assert resp.status_code == 403
     finally:
         origin_app.dependency_overrides.pop(get_auth, None)
@@ -425,7 +425,7 @@ def test_system_delegation_409_without_operator(client: TestClient, origin_app):
     )
     try:
         with patch.object(auth_router.platform_settings, "get", return_value=None):
-            resp = client.post("/internal/system-delegation", json={"purpose": "platform-mail"})
+            resp = client.post("/internal/system-delegation", json={"purpose": "platform-stripe"})
         assert resp.status_code == 409
     finally:
         origin_app.dependency_overrides.pop(get_auth, None)
@@ -574,7 +574,7 @@ def test_a_system_delegation_never_lives_past_five_minutes(monkeypatch):
     import origin.service_identity as ksi
     monkeypatch.setattr(ksi, "get_host_id", lambda: "host-1")
     tok = auth_service.issue_system_delegation_token("sys-1", actor="agience-server-iris",
-                                                     scope="platform.email.send",
+                                                     scope="platform.credential.use",
                                                      audience="mantle", ttl_seconds=86400)
     claims = jose_jwt.get_unverified_claims(tok)
     assert claims["exp"] - claims["iat"] <= 300
@@ -616,7 +616,7 @@ def test_a_system_delegation_goes_only_to_the_actors_listed_for_its_purpose(clie
     from origin.services.dependencies import AuthContext
     chorus_as = lambda actor: AuthContext(principal_id="chorus", principal_type="service",  # noqa: E731
                                           actor=actor, user_id=None)
-    r, _ = _minted(origin_app, client, "/internal/system-delegation", {"purpose": "platform-mail"},
+    r, _ = _minted(origin_app, client, "/internal/system-delegation", {"purpose": "platform-credential"},
                    chorus_as("agience-server-mallory"))
     assert r.status_code == 403, r.text
     r, _ = _minted(origin_app, client, "/internal/system-delegation",
@@ -638,8 +638,8 @@ def test_a_system_delegation_s_actor_is_bound_to_the_caller_who_signed(client: T
                                                principal_type="service", actor=actor,
                                                user_id=None)
     for principal, actor, purpose in (("mantle", "agience-server-ophan", "platform-stripe"),
-                                      ("mantle", "agience-server-iris", "platform-mail"),
-                                      ("chorus", "agience-server-iris", "platform-mail")):
+                                      ("mantle", "agience-server-iris", "platform-credential"),
+                                      ("chorus", "agience-server-iris", "platform-credential")):
         r, _ = _minted(origin_app, client, "/internal/system-delegation", {"purpose": purpose},
                        as_(principal, actor))
         assert r.status_code == 403, (principal, actor, r.text)

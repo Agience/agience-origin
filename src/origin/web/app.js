@@ -92,7 +92,8 @@ async function spToken(token, rd, appUri) {
   const narrowed = data && data.access_token;
   return typeof narrowed === "string" && narrowed && narrowed !== token ? narrowed : null;
 }
-async function finishLogin(token) {
+/* `custody`: the passkey's custody secret, handed in the fragment to the person's own app only. */
+async function finishLogin(token, custody) {
   saveToken(token);
   const rd = qs("redirect_uri");
   if (rd && isSpCandidate(rd)) {
@@ -105,7 +106,10 @@ async function finishLogin(token) {
       clearVerification();
       const sep = rd.includes("#") ? "&" : "#";
       const st = qs("state");
-      location.replace(rd + sep + "access_token=" + encodeURIComponent(handed) + (st ? "&state=" + encodeURIComponent(st) : ""));
+      const own = custody && handed === token;
+      location.replace(rd + sep + "access_token=" + encodeURIComponent(handed) +
+                       (st ? "&state=" + encodeURIComponent(st) : "") +
+                       (own ? "&custody=" + encodeURIComponent(custody) : ""));
       return;
     }
     // An app this sign-in service doesn't list: say so on the account page, naming its origin,

@@ -902,9 +902,11 @@ MANTLE_AUDIENCE = "mantle"
 MANTLE_TOKEN_TTL_SECONDS = 600
 
 
-def issue_mantle_token(person, *, client_id: str) -> str:
-    """The person's access token addressed to Mantle (`aud` `mantle`), ten minutes long."""
-    claims = {**person_token_claims(person, client_id=client_id), "aud": MANTLE_AUDIENCE}
+def issue_mantle_token(person, *, client_id: str, sid: Optional[str] = None) -> str:
+    """The person's access token addressed to Mantle (`aud` `mantle`), ten minutes long; `sid`
+    names the Origin session it was issued in (`origin_session.sid_of`)."""
+    claims = {**person_token_claims(person, client_id=client_id), "aud": MANTLE_AUDIENCE,
+              **({"sid": sid} if sid else {})}
     return create_jwt_token(claims, expires_hours=MANTLE_TOKEN_TTL_SECONDS / 3600.0)
 #: Scopes a narrowed delegation carries only when its exchange names them. None now: Ember's share,
 #: the one there was, is gone.

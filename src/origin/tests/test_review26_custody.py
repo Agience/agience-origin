@@ -174,6 +174,7 @@ def notes(custody_client):
     alice, bob = af.person("Alice"), af.person("Bob")
     af.ok(af.submit(c, bob[1], af.root("notes-b"), batch="n"))
     af.ok(af.submit(c, bob[1], af.grant("g-nb", bob[0], "notes-b", ALL), batch="n"))
+    af.ok(af.submit(c, bob[1], af.edge("notes-b", "note-0"), batch="n"))
     af.ok(af.submit(c, alice[1], af.root("shelf-a"), batch="s"))
     af.ok(af.submit(c, alice[1], af.grant("g-sa", alice[0], "shelf-a", ALL), batch="s"))
     af.ok(af.submit(c, alice[1], af.grant("g-sab", bob[0], "shelf-a", ["read"]), batch="s2"))

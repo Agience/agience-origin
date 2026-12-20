@@ -1506,13 +1506,18 @@ def decide(db: Session, ctx: Context, body: dict) -> Optional[str]:
         return _decide_background(db, ctx, b)
     if ctx.compensates is not None:
         return _decide_compensation(db, ctx, b)
-    if ctx.kind == "operator":
-        return _decide_operator(reach(db), ctx, b)
-    if ctx.kind == "narrowed":
-        return _decide_narrowed(reach(db), ctx, b)
-    if ctx.kind == PERSONA:
-        return _decide_persona(reach(db), ctx, b)
-    return _DECIDE[b["kind"]](reach(db), ctx, b)
+    rc, base = reach(db), _DECIDE.get(b["kind"])
+    own = {"operator": _decide_operator, "narrowed": _decide_narrowed,
+           PERSONA: _decide_persona}.get(ctx.kind)
+    if own is None:
+        return base(rc, ctx, b)
+    # An actor with a rule of its own may still restate what Origin holds: that changes nothing.
+    try:
+        if base is not None and base(rc, ctx, b) is None:
+            return None
+    except EntryRefused:
+        pass
+    return own(rc, ctx, b)
 
 
 def _decide_background(db: Session, ctx: Context, b: dict) -> Optional[str]:

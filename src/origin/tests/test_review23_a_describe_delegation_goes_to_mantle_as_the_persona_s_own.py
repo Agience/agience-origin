@@ -57,7 +57,7 @@ def test_the_persona_gets_its_own_copy_addressed_to_mantle(client):
 @pytest.mark.parametrize("caller,subject", [
     ("lumen", None),                                 # another persona's describe delegation
     ("mantle", None),                                # not a persona
-    ("iris", {"scope": "platform.email.send"}),      # another purpose
+    ("iris", {"scope": "platform.credential.use"}),      # another purpose
     ("iris", {"audience": "mantle"}),                # not the one sent to the persona
 ])
 def test_nothing_else_is_exchanged(client, caller, subject):

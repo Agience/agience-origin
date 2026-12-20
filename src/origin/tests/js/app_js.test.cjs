@@ -296,6 +296,21 @@ test("the web app, listed, gets the person's token", async () => {
   assert.deepEqual(ctx.navigations, [["replace", SP + "#access_token=FULL&state=S1"]]);
 });
 
+// Key custody (architecture §61): the passkey's custody secret goes to the person's own app alone.
+test("the web app is handed the passkey's custody secret beside the token", async () => {
+  const ctx = handoff(at(SP));
+  await run(ctx, 'finishLogin("FULL", "SECRET")');
+  assert.deepEqual(ctx.navigations, [["replace", SP + "#access_token=FULL&state=S1&custody=SECRET"]]);
+});
+
+test("another listed SP is never handed the custody secret", async () => {
+  const other = "https://sp.agience.ai/auth/cb";
+  const ctx = handoff(at(other), { "/auth/me/authority/narrow":
+    { status: 200, body: { access_token: "NARROWED" } } });
+  await run(ctx, 'finishLogin("FULL", "SECRET")');
+  assert.deepEqual(ctx.navigations, [["replace", other + "#access_token=NARROWED&state=S1"]]);
+});
+
 for (const rd of ["https://mantle.agience.ai/", "https://user-content.agience.ai/x"]) {
   test(`an unlisted *.agience.ai return ${rd} is handed nothing`, async () => {
     const ctx = handoff(at(rd));

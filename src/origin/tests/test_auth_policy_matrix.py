@@ -94,9 +94,6 @@ PUBLIC = {
     ("POST", "/auth/me/authority/invites/claimed/names"): "the names of the people who claimed the "
                                                           "caller's own invites, in the caller's "
                                                           "Origin session",
-    ("POST", "/auth/me/authority/invites/{invite_id}/record"): "the inviter lets the invitee read the "
-                                                               "invite's artifact, in the inviter's "
-                                                               "Origin session",
     ("POST", "/auth/me/authority/invites/{invite_id}/accept"):"the invite's target claims it in their Origin "
                                                                "session, by the ledger's claim rule",
     ("POST", "/auth/me/authority/invites/{invite_id}/decline"): "the invite's target retires it in their "

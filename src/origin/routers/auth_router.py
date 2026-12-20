@@ -992,9 +992,11 @@ def internal_describe_for_mantle(body: _DescribeForMantleRequest,
 # `actors` lists the only actors a purpose is minted for (review 15): the persona that carries it
 # out, and the personas that ask it of that one.
 _SYSTEM_DELEGATION_PURPOSES: dict[str, dict] = {
-    # Webhook/background email sends (receipts, usage warnings, etc.).
-    "platform-mail": {"scope": "platform.email.send", "audience": "mantle", "persona": "iris",
-                      "actors": ("agience-server-iris", "agience-server-ophan")},
+    # The platform's own credentials (its mail sender, and its OAuth clients by which a person
+    # connects a source): Iris uses each where the credential names (`allowed_endpoints`), and
+    # Mantle reaches nothing on it but those credentials and their authorizers.
+    "platform-credential": {"scope": "platform.credential.use", "audience": "mantle", "persona": "iris",
+                            "actors": ("agience-server-iris",)},
     # Resolves the Stripe credential (sandbox or live) for the payment tekton, on behalf of the
     # platform. Scoped to one capability, like every entry here, so it cannot be widened into a
     # general secret-reader.
@@ -1231,6 +1233,9 @@ def _person_to_dict(person: PersonModel, db: Session | None = None) -> dict:
         "picture": person.picture,
         "preferences": person.preferences or {},
         "has_password": bool(person.password_hash),
+        # Whether the person has proved their address: invites sent to it reach them only once
+        # they have, so the app offers to send them the link until then.
+        "email_verified": bool(person.email_verified),
         "created_time": person.created_time.isoformat() if person.created_time else None,
         "modified_time": person.modified_time.isoformat() if person.modified_time else None,
     }

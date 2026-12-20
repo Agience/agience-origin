@@ -248,9 +248,11 @@ def _platform_delegation(c, monkeypatch, purpose):
         c.app.dependency_overrides.pop(get_auth, None)
 
 
-def test_iris_s_platform_mail_delegation_is_recorded_and_decides_a_verdict(world, monkeypatch):
-    """Platform mail: the system principal's Invoke on the platform's card and credential, and
-    Iris's Read, on the delegation Iris obtained as itself, which Origin now records by `jti`."""
+@pytest.mark.parametrize("purpose", ["platform-credential"])
+def test_iris_s_platform_delegation_is_recorded_and_decides_a_verdict(world, monkeypatch, purpose):
+    """Platform mail, and the platform's own credentials (its OAuth clients): the system
+    principal's Invoke on the platform's card and credential, and Iris's Read, on the delegation
+    Iris obtained as itself, which Origin records by `jti`."""
     from jose import jwt as jose_jwt
 
     import origin.service_identity as ksi
@@ -259,7 +261,7 @@ def test_iris_s_platform_mail_delegation_is_recorded_and_decides_a_verdict(world
     c, alice, _bob = world
     monkeypatch.setattr(ksi, "get_system_principal_id", lambda: SYSTEM)
     af.ok(af.submit(c, alice[1], af.grant("g-sys", SYSTEM, SHELF, ["invoke"]), batch="sys"))
-    r = _platform_delegation(c, monkeypatch, "platform-mail")
+    r = _platform_delegation(c, monkeypatch, purpose)
     assert r.status_code == 200, r.text
     dlg = r.json()["token"]
     got = _ask(c, dlg)
@@ -268,6 +270,24 @@ def test_iris_s_platform_mail_delegation_is_recorded_and_decides_a_verdict(world
                                 delegation=jose_jwt.get_unverified_claims(dlg),
                                 credential_id=CRED, card_id=CARD)
     assert claims["sub"] == SYSTEM and claims["grants"]["invoke_card"] == "g-sys"
+
+
+def test_only_iris_obtains_a_platform_credential_delegation(world, monkeypatch):
+    """The platform's credentials are used by Iris alone: another platform persona asking for the
+    purpose gets nothing."""
+    from origin.routers import auth_router
+    from origin.services.dependencies import AuthContext, get_auth
+
+    c, _alice, _bob = world
+    monkeypatch.setattr(auth_router.platform_settings, "get",
+                        lambda k, *a, **kw: "operator-1" if k == "platform.operator_id" else None)
+    c.app.dependency_overrides[get_auth] = lambda: AuthContext(
+        principal_id="ophan", principal_type="service", user_id=None)
+    try:
+        r = c.post("/internal/system-delegation", json={"purpose": "platform-credential"})
+    finally:
+        c.app.dependency_overrides.pop(get_auth, None)
+    assert r.status_code == 403, r.text
 
 
 def test_no_other_system_delegation_decides_a_use(world, monkeypatch):

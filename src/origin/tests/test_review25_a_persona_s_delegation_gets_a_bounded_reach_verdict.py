@@ -1,7 +1,7 @@
 """Review 25, M1: the delegation a persona calls Mantle on gets a reach verdict, bounded.
 
 A persona's server delegation carries its narrowing (`scope` `persona:<name>`), and Iris's
-platform mail runs on the system delegation for `platform.email.send`. Origin's reach verdict took
+platform mail runs on the system delegation for `platform.credential.use`. Origin's reach verdict took
 neither, so under threshold custody every persona call, `/use` included, stopped. `/reach` now
 verifies them with the same definition as the use verdict (`use_verdict.verify_persona_credential`)
 and answers only the actions such a delegation may take. Key release never takes them.
@@ -46,7 +46,7 @@ def _mail(monkeypatch):
     monkeypatch.setattr(ksi, "get_system_principal_id", lambda: SYSTEM)
     jti = secrets.token_hex(16)
     tok = issue_system_delegation_token(SYSTEM, actor=r21.IRIS, signer="iris",
-                                        scope="platform.email.send", audience="mantle", jti=jti)
+                                        scope="platform.credential.use", audience="mantle", jti=jti)
     _record(jti, SYSTEM)
     return tok
 

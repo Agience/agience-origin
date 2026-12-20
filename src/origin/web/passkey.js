@@ -24,14 +24,21 @@ async function sha256Hex(text) {
   return Array.from(new Uint8Array(d)).map(function (x) { return x.toString(16).padStart(2, "0"); }).join("");
 }
 
-function requestOptions(o) {
-  return { publicKey: Object.assign({}, o, {
+/* Key custody (architecture §61): a passkey's PRF output, under this fixed input, is the secret
+ * that opens the person's master key at Mantle. It is derived in this browser, handed only to the
+ * person's own app in the return fragment, and never sent to Origin. */
+const CUSTODY_PRF_INPUT = new TextEncoder().encode("agience principal custody v1");
+
+function requestOptions(o, custody) {
+  return { publicKey: Object.assign({}, o, custody ? {
+    extensions: Object.assign({}, o.extensions, { prf: { eval: { first: CUSTODY_PRF_INPUT } } }) } : {}, {
     challenge: b64uToBuf(o.challenge),
     allowCredentials: (o.allowCredentials || []).map(function (c) {
       return Object.assign({}, c, { id: b64uToBuf(c.id) }); }) }) };
 }
 function creationOptions(o) {
   return { publicKey: Object.assign({}, o, {
+    extensions: Object.assign({}, o.extensions, { prf: {} }),
     challenge: b64uToBuf(o.challenge),
     user: Object.assign({}, o.user, { id: b64uToBuf(o.user.id) }),
     excludeCredentials: (o.excludeCredentials || []).map(function (c) {
@@ -59,14 +66,26 @@ async function authed(method, path, body, extra) {
   return { ok: r.ok, status: r.status, data: data, detail: data && data.detail };
 }
 
+/* The custody secret a passkey assertion carries (its PRF output, base64url), or null when the
+ * authenticator has no PRF. */
+function custodySecret(cred) {
+  try {
+    const r = cred.getClientExtensionResults().prf;
+    return r && r.results && r.results.first ? bufToB64u(r.results.first) : null;
+  } catch (e) { return null; }
+}
+
 /* Sign in with a passkey. */
 async function passkeySignIn(email) {
   const o = await post("/auth/passkey/login-options", { email: email });
   if (!o.ok) return o;
-  const cred = await navigator.credentials.get(requestOptions(o.data.options));
+  const cred = await navigator.credentials.get(requestOptions(o.data.options, true));
   const done = await post("/auth/passkey/login-complete",
                           { challenge: o.data.options.challenge, credential: assertionJSON(cred) });
-  if (done.ok) { saveToken(done.data.access_token); finishLogin(done.data.access_token); }
+  if (done.ok) {
+    saveToken(done.data.access_token);
+    finishLogin(done.data.access_token, custodySecret(cred));
+  }
   return done;
 }
 

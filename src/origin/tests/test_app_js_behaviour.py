@@ -17,7 +17,7 @@ import pytest
 
 _SUITES = [Path(__file__).resolve().parent / "js" / n
            for n in ("app_js.test.cjs", "page_scripts.test.cjs", "job_grant_page.test.cjs",
-                     "signin_reason.test.cjs", "slip_page.test.cjs")]
+                     "signin_reason.test.cjs", "slip_page.test.cjs", "passkey_js.test.cjs")]
 
 
 @pytest.mark.parametrize("suite", _SUITES, ids=[s.name for s in _SUITES])

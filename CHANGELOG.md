@@ -5,6 +5,12 @@ All notable changes to `agience-origin` are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.9] - 2026-12-20
+
+### Fixed
+
+- An entry that restates what Origin already holds is answered unchanged whoever sends it. A persona's write into a collection whose key is minted on that write restates the collection's root, and is no longer refused; a persona still makes no new root.
+
 ## [0.3.8] - 2026-12-18
 
 ### Added

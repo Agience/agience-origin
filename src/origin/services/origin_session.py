@@ -135,6 +135,13 @@ def digest_of(request: Request) -> Optional[str]:
     return _digest(raw) if raw else None
 
 
+def sid_of(request: Request) -> Optional[str]:
+    """The `sid` a token issued in this request's Origin session carries: the same for every token
+    the session issues, another for another session, and nothing that presents the session."""
+    digest = digest_of(request)
+    return hashlib.sha256(("sid:" + digest).encode("ascii")).hexdigest()[:32] if digest else None
+
+
 def session_of(request: Request, db: Session) -> Optional[OriginSession]:
     """The live Origin session this request carries, or None."""
     raw = _raw(request)

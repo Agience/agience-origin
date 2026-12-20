@@ -120,7 +120,7 @@ def test_system_delegation_token_carries_chain_and_scope(auth_modules, monkeypat
     issuance = auth_modules["auth_service"]
     token = issuance.issue_system_delegation_token(
         "sys-principal-1", actor="agience-server-ophan",
-        scope="platform.email.send", audience="mantle",
+        scope="platform.credential.use", audience="mantle",
     )
     claims = jose_jwt.get_unverified_claims(token)
 
@@ -128,7 +128,7 @@ def test_system_delegation_token_carries_chain_and_scope(auth_modules, monkeypat
     assert claims["act"]["sub"] == "agience-server-ophan" # Server
     assert claims["host_id"] == "host-abc"                # Host
     assert claims["aud"] == "mantle"
-    assert claims["scope"] == "platform.email.send"
+    assert claims["scope"] == "platform.credential.use"
     assert claims["principal_type"] == "delegation"
 
 
